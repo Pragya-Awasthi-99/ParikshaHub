@@ -6,6 +6,7 @@ import {
   type Logger,
   type SheetIngestedPayload,
 } from '@parikshahub/shared';
+import { extractOmrFromSheetBytes } from './omr';
 import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
 
 export class EvalDomainError extends Error {
@@ -27,6 +28,8 @@ export interface ResolvedRollInfo {
   rollNumber: string;
   applicationId: string;
   candidateId: string;
+  fullName?: string | null;
+  dob?: string | null;
   centreCode: string;
   shiftCode: string;
   status: string;
@@ -78,6 +81,7 @@ export function isValidImageMagic(buf: Buffer): boolean {
 export interface InitBatchInput {
   hubCode: string;
   batchKey: string;
+  examScope?: string;
   centreCode: string;
   shiftCode: string;
   expectedCount: number;
@@ -144,6 +148,7 @@ export class SheetIngestionService {
         data: {
           hubCode: input.hubCode.trim().toUpperCase(),
           batchKey: input.batchKey.trim(),
+          examScope: (input.examScope ?? 'GLOBAL').trim().toUpperCase(),
           centreCode: input.centreCode.trim().toUpperCase(),
           shiftCode: input.shiftCode.trim().toUpperCase(),
           expectedCount: input.expectedCount,
@@ -339,9 +344,12 @@ export class SheetIngestionService {
           id: sheetId,
           batchSessionId: batchId,
           hubCode: session.hubCode,
+          examScope: session.examScope,
           rollNumber: input.rollNumber,
           applicationId: resolved.applicationId,
           candidateId: resolved.candidateId,
+          candidateName: resolved.fullName ?? null,
+          candidateDob: resolved.dob ?? null,
           centreCode: resolved.centreCode,
           shiftCode: resolved.shiftCode,
           sequenceNo: input.sequenceNo,
@@ -611,18 +619,14 @@ export class SheetIngestionService {
         return { outcome: 'ALREADY_INGESTED' as const };
       }
 
-      // Extract deterministic placeholder OMR vector (150 questions) ready for Scenario 10 scoring
-      const choices = ['A', 'B', 'C', 'D', 'BLANK'] as const;
-      const stubOmr: string[] = Array.from(
-        { length: 150 },
-        (_, idx) => choices[(imageBytes.byteLength + idx) % 5] ?? 'BLANK',
-      );
+      // Extract 150 OMR responses deterministically from PNG bubble grid (or SHA-256 fallback)
+      const omrExtraction = extractOmrFromSheetBytes(imageBytes);
 
       await tx.answerSheet.update({
         where: { id: row.id },
         data: {
           ingestionStatus: 'INGESTED',
-          omrResponses: stubOmr,
+          omrResponses: omrExtraction.responses,
           ingestedAt: now,
         },
       });

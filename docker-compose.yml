@@ -261,6 +261,7 @@ services:
       RESULT_DATABASE_URL: ${RESULT_DATABASE_URL:-postgresql://result_user:result_pass_dev@postgres:5432/result_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      EVALUATION_URL: ${EVALUATION_URL:-http://evaluation-service:4003}
     ports:
       - "4004:4004"
     depends_on:

@@ -6,6 +6,7 @@ const envSchema = baseEnvSchema.extend({
   RESULT_DATABASE_URL: z.string().min(1),
   RABBITMQ_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
+  EVALUATION_URL: z.string().url().default('http://evaluation-service:4003'),
 });
 
 export function loadConfig() {

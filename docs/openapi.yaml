@@ -432,3 +432,80 @@ paths:
       responses:
         "200":
           description: Scanning hub run history
+  /api/v1/evaluation/answer-keys:
+    post:
+      summary: Publish a shift-specific 150-question provisional or revised answer key (CONTROLLER only)
+      responses:
+        "201":
+          description: AnswerKey + ScoringJob created and queued via outbox
+        "403":
+          description: Controller authorization required
+    get:
+      summary: List versioned answer keys by scope and shift (CONTROLLER only)
+      responses:
+        "200":
+          description: Answer key versions
+  /api/v1/evaluation/answer-keys/revise:
+    post:
+      summary: Create a new REVISED answer key version from question diffs (CONTROLLER only)
+      responses:
+        "201":
+          description: Revised AnswerKey queued for background re-scoring
+  /api/v1/evaluation/scoring-jobs:
+    get:
+      summary: Track background scoring & re-scoring job progress (CONTROLLER only)
+      responses:
+        "200":
+          description: Scoring job statuses
+  /api/v1/evaluation/normalisation/run:
+    post:
+      summary: Compute versioned cross-shift normalisation after completeness checks (CONTROLLER only)
+      responses:
+        "201":
+          description: NormalisationRun created and SCORING_COMPLETED emitted
+        "409":
+          description: Completeness check failed (mixed key stages across shifts or unscored sheets)
+  /api/v1/evaluation/admin/merit-preview:
+    get:
+      summary: Unpublished Controller administrative merit preview with full provenance
+      responses:
+        "200":
+          description: Ranked administrative preview (published = false)
+        "403":
+          description: Controller authorization required
+  /api/v1/evaluation/admin/sheets/{rollNumber}/score-diff:
+    get:
+      summary: Per-question marks comparison between key versions for a rollNumber (CONTROLLER only)
+      responses:
+        "200":
+          description: Version diff with per-question explanations and S3 provenance
+  /api/v1/results/publications/publish:
+    post:
+      summary: Publish staged REVISED results at or after publishAt timestamp (CONTROLLER only)
+      responses:
+        "200":
+          description: ResultPublicationRun published (or scheduled)
+        "409":
+          description: Blocked if run is still PROVISIONAL
+  /api/v1/results/publications:
+    get:
+      summary: List result publication runs (CONTROLLER only)
+      responses:
+        "200":
+          description: Staged and published result runs
+  /api/v1/results/by-roll/{rollNumber}:
+    get:
+      summary: Candidate published result, merit rank, S3/key provenance, and revision explanation diff
+      responses:
+        "200":
+          description: Published candidate result (requires matching X-Candidate-Id)
+        "403":
+          description: Results not yet published or candidate ownership mismatch
+  /api/v1/results/merit:
+    get:
+      summary: Public merit list once REVISED results are published
+      responses:
+        "200":
+          description: Published ranked merit list (non-PII fields)
+        "403":
+          description: Results not yet published

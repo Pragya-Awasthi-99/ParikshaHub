@@ -94,6 +94,20 @@ Every message uses the versioned envelope:
 - **Consumer**: `evaluation-worker` (`q.eval.sheet-ingestion`), verifying S3 object bytes, SHA-256 checksum, and PNG/JPEG magic bytes before marking `ingestionStatus = 'INGESTED'`.
 - **Payload**: `{ "answerSheetId": "uuid", "batchSessionId": "uuid", "rollNumber": "PH26-...", "s3Bucket": "parikshahub-sheets", "s3Key": "sheets/...png", "imageSha256": "sha256-hex", "centreCode": "S7-...", "shiftCode": "SHIFT_1" }`
 
+### `evaluation.answer-key.revised` (`schemaVersion: 1`)
+- **Producer**: `evaluation-service` (`POST /api/v1/evaluation/answer-keys` or `POST /api/v1/evaluation/answer-keys/revise`, covering both `PROVISIONAL` v1 and `REVISED` v2+ key releases).
+- **Consumer**: `evaluation-worker` (`q.eval.scoring`), scoring all `INGESTED` sheets in `(scope, shiftCode)` idempotently against that `answerKeyId`.
+- **Payload**: `{ "scope": "GLOBAL", "shiftCode": "SHIFT_1", "answerKeyId": "uuid", "keyVersion": 2, "stage": "REVISED", "revisionReason": "...", "scoringJobId": "uuid" }`
+
+### `evaluation.scoring.completed` (`schemaVersion: 1`)
+- **Producer**: `evaluation-service` / `evaluation-worker` upon completing a cross-shift completeness-verified `NormalisationRun`.
+- **Consumer**: `result-service` (`q.result.projection`), staging `ResultPublicationRun` + `CandidateResultRecord` rows in `result_db` (`status = 'STAGED'`, unpublished).
+- **Payload**: `{ "scope": "GLOBAL", "normalisationRunId": "uuid", "normalisationVersion": 2, "stage": "REVISED", "totalSheets": 4, "overallMean": 85.2, "overallStdDev": 12.1, "shiftCodes": ["SHIFT_1", "SHIFT_2"], "answerKeyVersions": { "SHIFT_1": 2, "SHIFT_2": 2 } }`
+
+### `result.published` (`schemaVersion: 1`)
+- **Producer**: `result-service` (`POST /api/v1/results/publications/publish` when `stage === 'REVISED'` and `clock.now() >= publishAt`).
+- **Payload**: `{ "publicationRunId": "uuid", "scope": "GLOBAL", "normalisationRunId": "uuid", "normalisationVersion": 2, "totalCandidates": 4, "publishedAt": "iso8601" }`
+
 ## 5. Department Webhook Verification
 
 Department notifications are signed with `HMAC-SHA256` using a shared secret in the `X-ParikshaHub-Signature` header (`hex` digest of the JSON request body) so departments verify authenticity and reject forged payloads.

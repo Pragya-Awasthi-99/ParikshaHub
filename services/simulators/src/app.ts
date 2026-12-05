@@ -148,9 +148,11 @@ const triggerCallbackSchema = z.object({
 const scanningHubUploadSchema = z.object({
   hubCode: z.string().min(2).max(32).default('HUB-SCAN-01'),
   batchKey: z.string().min(3).max(120).optional(),
+  examScope: z.string().min(2).max(48).default('GLOBAL'),
   centreCode: z.string().min(2).max(32),
   shiftCode: z.string().min(2).max(16).default('SHIFT_1'),
   rollNumbers: z.array(z.string().min(3)).max(500).optional(),
+  answersByRoll: z.record(z.string(), z.array(z.string()).length(150)).optional(),
   limit: z.number().int().positive().max(500).default(25),
   seed: z.number().int().default(42),
   useChunkedTransfer: z.boolean().default(false),
@@ -468,7 +470,8 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
         sequenceNo: index + 1,
         seed: input.seed,
         width: input.useChunkedTransfer ? 96 : 64,
-        height: input.useChunkedTransfer ? 96 : 64,
+        height: input.useChunkedTransfer ? 192 : 160,
+        answers: input.answersByRoll?.[rollNumber],
       });
       return {
         rollNumber,
@@ -485,6 +488,7 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
       body: JSON.stringify({
         hubCode: input.hubCode,
         batchKey,
+        examScope: input.examScope,
         centreCode: input.centreCode,
         shiftCode: input.shiftCode,
         expectedCount: sheets.length,

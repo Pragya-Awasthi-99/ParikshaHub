@@ -41,3 +41,48 @@ model ProcessedEvent {
   @@id([eventId, consumerName])
   @@map("processed_events")
 }
+
+model ResultPublicationRun {
+  id                   String                  @id @default(uuid()) @db.Uuid
+  scope                String
+  normalisationRunId   String                  @unique @map("normalisation_run_id") @db.Uuid
+  normalisationVersion Int                     @map("normalisation_version")
+  stage                String
+  totalCandidates      Int                     @map("total_candidates")
+  overallMean          Float                   @map("overall_mean")
+  overallStdDev        Float                   @map("overall_std_dev")
+  status               String
+  publishAt            DateTime?               @map("publish_at")
+  publishedAt          DateTime?               @map("published_at")
+  createdAt            DateTime                @default(now()) @map("created_at")
+  results              CandidateResultRecord[]
+
+  @@index([scope, status, normalisationVersion])
+  @@map("result_publication_runs")
+}
+
+model CandidateResultRecord {
+  id               String               @id @default(uuid()) @db.Uuid
+  publicationRunId String               @map("publication_run_id") @db.Uuid
+  scope            String
+  rollNumber       String               @map("roll_number")
+  applicationId    String?              @map("application_id") @db.Uuid
+  candidateId      String?              @map("candidate_id") @db.Uuid
+  candidateDob     String?              @map("candidate_dob")
+  shiftCode        String               @map("shift_code")
+  rawMarks         Float                @map("raw_marks")
+  wrongCount       Int                  @map("wrong_count")
+  normalisedMarks  Float                @map("normalised_marks")
+  meritRank        Int                  @map("merit_rank")
+  answerKeyId      String               @map("answer_key_id") @db.Uuid
+  keyVersion       Int                  @map("key_version")
+  s3Bucket         String               @map("s3_bucket")
+  s3Key            String               @map("s3_key")
+  imageSha256      String               @map("image_sha256")
+  scoreDiff        Json                 @map("score_diff")
+  publicationRun   ResultPublicationRun @relation(fields: [publicationRunId], references: [id])
+
+  @@unique([publicationRunId, rollNumber])
+  @@index([scope, rollNumber])
+  @@map("candidate_result_records")
+}

@@ -54,6 +54,7 @@ flowchart LR
 - [ADR-007: Deterministic Seat Allocation Algorithm and Capacity Protection](decisions/ADR-007-deterministic-seat-allocation.md)
 - [ADR-008: Crash-Resilient Admit Card Generation, Object Storage, and QR Privacy](decisions/ADR-008-admit-cards-object-storage-and-crash-recovery.md)
 - [ADR-009: Resumable and Duplicate-Safe Answer Sheet Ingestion](decisions/ADR-009-resumable-deduplicated-sheet-ingestion.md)
+- [ADR-010: Versioned Answer Key Scoring, Normalisation, and Publication Gate](decisions/ADR-010-versioned-scoring-normalisation-and-publication-gate.md)
 
 ## 4. Scenario Status Matrix
 
@@ -64,4 +65,5 @@ flowchart LR
 | 2 (Deterministic seat allocation) | Implemented & Verified | Multi-round `(pref 1..3, submittedAt, applicationId)` engine, accessibility preservation, DB `CHECK`/`UNIQUE` + advisory lock, background worker (`tests/integration/scenario2.test.ts`, `--scenario 2 --seed 42`, and 900k-applicant scale test in `tests/scale/allocation-900k.test.ts`: 3.86s / 2.59s) |
 | 4 (Crash-resilient admit card generation) | Implemented & Verified | S3 photo upload, `pdfkit`+`qrcode` PDFs in RustFS S3, ack-after-commit, partial unique index, live `docker kill` recovery (`tests/integration/scenario4.test.ts`, `--scenario 4 --seed 42`, and 900k state-recovery + 50-PDF benchmark in `tests/scale/admit-cards-900k.test.ts`) |
 | 7 (Resumable & duplicate-safe sheet ingestion) | Implemented & Verified | Scanning hub PNG generator (`simulators`), resumable `UploadBatchSession` + byte-chunk staging (`SheetChunkStaging`), SHA-256 + magic-byte validation, HTTP roll resolution (`resolve-rolls`), `UNIQUE(roll_number)` & manifest deduplication, RustFS S3 (`parikshahub-sheets`), and `evaluation-worker` verification (`tests/integration/scenario7.test.ts`, `--scenario 7 --seed 42`) |
-| 3, 5–6, 8–18 (Remaining Scenarios) | Planned | Prioritized in Phases 2–4 (Next: Scenario 10 revised key, re-scoring & normalisation) |
+| 10 (Revised key, re-scoring & normalisation) | Implemented & Verified | PNG `grid-v1` OMR extraction (`omr.ts`), 150-question versioned keys (`PROVISIONAL` -> `REVISED`), `+1 / -0.25 / 0 / dropped +1` + multi-correct, cross-shift completeness gate (`409` mixed-stage block), population Z-score normalisation + zero-SD fallback, tie-breaking, per-question diffs, unpublished preview guard, and `result-service` release gate (`tests/integration/scenario10.test.ts`, `--scenario 10 --seed 42`) |
+| 3, 5–6, 8–9, 11–18 (Remaining Scenarios) | Planned | Prioritized in Phases 2–4 (All 5 Priority-1 MVP scenarios 1, 2, 4, 7, 10 Implemented & Verified) |

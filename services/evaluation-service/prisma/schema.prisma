@@ -46,6 +46,7 @@ model UploadBatchSession {
   id                 String              @id @default(uuid()) @db.Uuid
   hubCode            String              @map("hub_code")
   batchKey           String              @unique @map("batch_key")
+  examScope          String              @default("GLOBAL") @map("exam_scope")
   centreCode         String              @map("centre_code")
   shiftCode          String              @map("shift_code")
   expectedCount      Int                 @map("expected_count")
@@ -66,9 +67,12 @@ model AnswerSheet {
   id                   String             @id @default(uuid()) @db.Uuid
   batchSessionId       String             @db.Uuid @map("batch_session_id")
   hubCode              String             @map("hub_code")
+  examScope            String             @default("GLOBAL") @map("exam_scope")
   rollNumber           String             @unique @map("roll_number")
   applicationId        String?            @db.Uuid @map("application_id")
   candidateId          String?            @db.Uuid @map("candidate_id")
+  candidateName        String?            @map("candidate_name")
+  candidateDob         String?            @map("candidate_dob")
   centreCode           String             @map("centre_code")
   shiftCode            String             @map("shift_code")
   sequenceNo           Int                @map("sequence_no")
@@ -83,9 +87,12 @@ model AnswerSheet {
   createdAt            DateTime           @default(now()) @map("created_at")
   updatedAt            DateTime           @updatedAt @map("updated_at")
   batchSession         UploadBatchSession @relation(fields: [batchSessionId], references: [id])
+  scores               SheetScore[]
+  normalisedScores     NormalisedScore[]
 
   @@index([batchSessionId, ingestionStatus])
   @@index([centreCode, shiftCode])
+  @@index([examScope, shiftCode])
   @@map("answer_sheets")
 }
 
@@ -114,4 +121,126 @@ model SheetChunkStaging {
 
   @@unique([batchSessionId, rollNumber, chunkIndex])
   @@map("sheet_chunk_staging")
+}
+
+model AnswerKey {
+  id             String       @id @default(uuid()) @db.Uuid
+  scope          String       @default("GLOBAL")
+  shiftCode      String       @map("shift_code")
+  version        Int
+  stage          String
+  parentKeyId    String?      @db.Uuid @map("parent_key_id")
+  revisionReason String?      @map("revision_reason")
+  questions      Json
+  createdAt      DateTime     @default(now()) @map("created_at")
+  scoringJobs    ScoringJob[]
+  sheetScores    SheetScore[]
+
+  @@unique([scope, shiftCode, version])
+  @@index([scope, shiftCode, stage])
+  @@map("answer_keys")
+}
+
+model ScoringJob {
+  id           String       @id @default(uuid()) @db.Uuid
+  scope        String
+  shiftCode    String       @map("shift_code")
+  answerKeyId  String       @db.Uuid @map("answer_key_id")
+  keyVersion   Int          @map("key_version")
+  stage        String
+  status       String
+  totalSheets  Int          @default(0) @map("total_sheets")
+  scoredSheets Int          @default(0) @map("scored_sheets")
+  errorMessage String?      @map("error_message")
+  startedAt    DateTime?    @map("started_at")
+  completedAt  DateTime?    @map("completed_at")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+  answerKey    AnswerKey    @relation(fields: [answerKeyId], references: [id])
+  sheetScores  SheetScore[]
+
+  @@unique([answerKeyId])
+  @@index([scope, shiftCode, status])
+  @@map("scoring_jobs")
+}
+
+model SheetScore {
+  id                String            @id @default(uuid()) @db.Uuid
+  scoringJobId      String            @db.Uuid @map("scoring_job_id")
+  answerSheetId     String            @db.Uuid @map("answer_sheet_id")
+  answerKeyId       String            @db.Uuid @map("answer_key_id")
+  scope             String
+  shiftCode         String            @map("shift_code")
+  rollNumber        String            @map("roll_number")
+  applicationId     String?           @db.Uuid @map("application_id")
+  candidateId       String?           @db.Uuid @map("candidate_id")
+  candidateDob      String?           @map("candidate_dob")
+  keyVersion        Int               @map("key_version")
+  stage             String
+  correctCount      Int               @map("correct_count")
+  wrongCount        Int               @map("wrong_count")
+  blankCount        Int               @map("blank_count")
+  droppedCount      Int               @map("dropped_count")
+  rawMarks          Float             @map("raw_marks")
+  questionBreakdown Json              @map("question_breakdown")
+  s3Bucket          String            @map("s3_bucket")
+  s3Key             String            @map("s3_key")
+  imageSha256       String            @map("image_sha256")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  scoringJob        ScoringJob        @relation(fields: [scoringJobId], references: [id])
+  answerSheet       AnswerSheet       @relation(fields: [answerSheetId], references: [id])
+  answerKey         AnswerKey         @relation(fields: [answerKeyId], references: [id])
+  normalisedScores  NormalisedScore[]
+
+  @@unique([answerSheetId, answerKeyId])
+  @@unique([answerSheetId, keyVersion])
+  @@index([scope, keyVersion, shiftCode])
+  @@map("sheet_scores")
+}
+
+model NormalisationRun {
+  id                  String            @id @default(uuid()) @db.Uuid
+  scope               String
+  version             Int
+  stage               String
+  status              String
+  totalSheets         Int               @map("total_sheets")
+  overallMean         Float             @map("overall_mean")
+  overallStdDev       Float             @map("overall_std_dev")
+  zeroStdDevFallback  Boolean           @default(false) @map("zero_std_dev_fallback")
+  shiftStats          Json              @map("shift_stats")
+  answerKeyVersions   Json              @map("answer_key_versions")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  normalisedScores    NormalisedScore[]
+
+  @@unique([scope, version])
+  @@map("normalisation_runs")
+}
+
+model NormalisedScore {
+  id                   String           @id @default(uuid()) @db.Uuid
+  normalisationRunId   String           @db.Uuid @map("normalisation_run_id")
+  normalisationVersion Int              @map("normalisation_version")
+  sheetScoreId         String           @db.Uuid @map("sheet_score_id")
+  answerSheetId        String           @db.Uuid @map("answer_sheet_id")
+  answerKeyId          String           @db.Uuid @map("answer_key_id")
+  keyVersion           Int              @map("key_version")
+  scope                String
+  shiftCode            String           @map("shift_code")
+  rollNumber           String           @map("roll_number")
+  applicationId        String?          @db.Uuid @map("application_id")
+  candidateId          String?          @db.Uuid @map("candidate_id")
+  candidateDob         String?          @map("candidate_dob")
+  rawMarks             Float            @map("raw_marks")
+  wrongCount           Int              @map("wrong_count")
+  normalisedMarks      Float            @map("normalised_marks")
+  meritRank            Int              @map("merit_rank")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  normalisationRun     NormalisationRun @relation(fields: [normalisationRunId], references: [id])
+  sheetScore           SheetScore       @relation(fields: [sheetScoreId], references: [id])
+  answerSheet          AnswerSheet      @relation(fields: [answerSheetId], references: [id])
+
+  @@unique([normalisationRunId, answerSheetId])
+  @@index([scope, normalisationVersion, meritRank])
+  @@map("normalised_scores")
 }

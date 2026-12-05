@@ -3,13 +3,16 @@ import {
   createBaseApp,
   getCorrelationId,
   InjectableClock,
+  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
+  requireTestControlAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { EvalDomainError, SheetIngestionService } from './ingestion-service';
+import type { ScoringAndNormalisationService } from './scoring-service';
 
 export interface EvaluationAppDeps {
   logger: Logger;
@@ -17,11 +20,13 @@ export interface EvaluationAppDeps {
   clock: InjectableClock;
   testControls: TestControlConfig;
   ingestionService?: SheetIngestionService;
+  scoringService?: ScoringAndNormalisationService;
 }
 
 const initBatchSchema = z.object({
   hubCode: z.string().min(2).max(32),
   batchKey: z.string().min(3).max(120),
+  examScope: z.string().min(2).max(48).optional(),
   centreCode: z.string().min(2).max(32),
   shiftCode: z.string().min(2).max(16),
   expectedCount: z.number().int().positive().max(10000),
@@ -44,6 +49,52 @@ const commitChunksSchema = z.object({
   sequenceNo: z.number().int().positive(),
   imageSha256: z.string().length(64),
 });
+
+const answerKeyQuestionSchema = z.object({
+  questionNo: z.number().int().min(1).max(150),
+  correctOptions: z.array(z.enum(['A', 'B', 'C', 'D'])),
+  isDropped: z.boolean().default(false),
+});
+
+const createAnswerKeySchema = z.object({
+  scope: z.string().min(2).max(48).optional(),
+  shiftCode: z.string().min(2).max(16),
+  stage: z.enum(['PROVISIONAL', 'REVISED']).default('PROVISIONAL'),
+  revisionReason: z.string().max(300).optional(),
+  questions: z.array(answerKeyQuestionSchema).length(150),
+});
+
+const reviseAnswerKeySchema = z.object({
+  scope: z.string().min(2).max(48).optional(),
+  shiftCode: z.string().min(2).max(16),
+  revisionReason: z.string().min(3).max(300),
+  changes: z
+    .array(
+      z.object({
+        questionNo: z.number().int().min(1).max(150),
+        correctOptions: z.array(z.enum(['A', 'B', 'C', 'D'])).optional(),
+        isDropped: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(150),
+});
+
+function requireControllerOrTestAuth(testControls: TestControlConfig) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const isController = req.header('x-admin-role')?.toUpperCase() === 'CONTROLLER';
+    if (
+      isController ||
+      isAuthorizedTestControl(req.header('x-test-control-token'), testControls).allowed
+    ) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: 'Unpublished evaluation data is restricted to CONTROLLER preview access',
+    });
+  };
+}
 
 function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -74,7 +125,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
     res.json({
       service: 'evaluation-service',
       domain: 'sheet-ingestion-answer-keys-objections-scoring-normalisation',
-      status: 'scenario-7-ready',
+      status: 'scenario-10-ready',
     });
   });
 
@@ -189,6 +240,112 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
       asyncRoute(async (req, res) => {
         const sheet = await svc.getSheetByRoll(req.params.rollNumber!);
         res.json(sheet);
+      }),
+    );
+  }
+
+  if (deps.scoringService) {
+    const scoring = deps.scoringService;
+    const controllerAuth = requireControllerOrTestAuth(deps.testControls);
+    const internalAuth = requireTestControlAuth(deps.testControls);
+
+    app.post(
+      '/api/v1/evaluation/answer-keys',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const parsed = createAnswerKeySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await scoring.createAnswerKey(parsed.data, getCorrelationId() ?? 'unknown');
+        res.status(201).json(out);
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/answer-keys/revise',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const parsed = reviseAnswerKeySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await scoring.reviseAnswerKey(parsed.data, getCorrelationId() ?? 'unknown');
+        res.status(201).json(out);
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/answer-keys',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const shiftCode = typeof req.query.shiftCode === 'string' ? req.query.shiftCode : undefined;
+        const items = await scoring.listAnswerKeys(scope, shiftCode);
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/scoring-jobs',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const items = await scoring.listScoringJobs(scope);
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/normalisation/run',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.body?.scope === 'string' ? req.body.scope : undefined;
+        const run = await scoring.runNormalisation(scope, getCorrelationId() ?? 'unknown');
+        res.status(201).json(run);
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/normalisation/runs',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const items = await scoring.listNormalisationRuns(scope);
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/admin/merit-preview',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const version = req.query.version ? Number(req.query.version) : undefined;
+        const preview = await scoring.getAdminMeritPreview(scope, version);
+        res.json(preview);
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/admin/sheets/:rollNumber/score-diff',
+      controllerAuth,
+      asyncRoute(async (req, res) => {
+        const fromV = req.query.fromVersion ? Number(req.query.fromVersion) : undefined;
+        const toV = req.query.toVersion ? Number(req.query.toVersion) : undefined;
+        const diff = await scoring.getSheetScoreDiff(req.params.rollNumber!, fromV, toV);
+        res.json(diff);
+      }),
+    );
+
+    app.get(
+      '/internal/evaluation/normalisation-runs/:runId/export',
+      internalAuth,
+      asyncRoute(async (req, res) => {
+        const exported = await scoring.exportNormalisationRunForPublication(req.params.runId!);
+        res.json(exported);
       }),
     );
   }

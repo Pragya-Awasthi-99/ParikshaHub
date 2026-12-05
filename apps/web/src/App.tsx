@@ -94,6 +94,49 @@ interface AnswerSheetView {
   duplicateUploadCount: number;
 }
 
+interface AnswerKeySummaryView {
+  id: string;
+  scope: string;
+  shiftCode: string;
+  version: number;
+  stage: string;
+  revisionReason: string | null;
+}
+
+interface ScoringJobView {
+  id: string;
+  scope: string;
+  shiftCode: string;
+  keyVersion: number;
+  stage: string;
+  status: string;
+  scoredSheets: number;
+  totalSheets: number;
+}
+
+interface NormalisationRunView {
+  id: string;
+  scope: string;
+  version: number;
+  stage: string;
+  totalSheets: number;
+  overallMean: number;
+  overallStdDev: number;
+  zeroStdDevFallback: boolean;
+}
+
+interface ScoreDiffView {
+  rollNumber: string;
+  scope: string;
+  shiftCode: string;
+  fromVersion: { keyVersion: number; rawMarks: number; normalisedMarks: number | null };
+  toVersion: { keyVersion: number; rawMarks: number; normalisedMarks: number | null };
+  rawDelta: number;
+  normalisedDelta: number | null;
+  totalChangedQuestions: number;
+  changedQuestions: Array<{ questionNo: number; deltaMarks: number; reason: string }>;
+}
+
 const PROBES: Array<{ name: string; path: string }> = [
   { name: 'Application Service', path: '/api/v1/applications/info' },
   { name: 'Examination Service', path: '/api/v1/examination/info' },
@@ -165,10 +208,31 @@ export function App() {
   const [ingestedSheets, setIngestedSheets] = useState<AnswerSheetView[]>([]);
   const [evalMessage, setEvalMessage] = useState('');
 
+  // Scoring, Normalisation & Scenario 10 state
+  const [scoreScope, setScoreScope] = useState('GLOBAL');
+  const [keyShiftCode, setKeyShiftCode] = useState('SHIFT_1');
+  const [diffRollNumber, setDiffRollNumber] = useState('');
+  const [answerKeys, setAnswerKeys] = useState<AnswerKeySummaryView[]>([]);
+  const [scoringJobs, setScoringJobs] = useState<ScoringJobView[]>([]);
+  const [normRuns, setNormRuns] = useState<NormalisationRunView[]>([]);
+  const [scoreDiff, setScoreDiff] = useState<ScoreDiffView | null>(null);
+  const [scoreMessage, setScoreMessage] = useState('');
+  const [candidateResultJson, setCandidateResultJson] = useState('');
+
   async function refreshEvaluationState() {
-    const [ebRes, shRes] = await Promise.all([
+    const controllerHeaders = { 'x-admin-role': 'CONTROLLER' };
+    const [ebRes, shRes, akRes, sjRes, nrRes] = await Promise.all([
       fetch('/api/v1/evaluation/batches'),
       fetch('/api/v1/evaluation/sheets?limit=50'),
+      fetch(`/api/v1/evaluation/answer-keys?scope=${encodeURIComponent(scoreScope)}`, {
+        headers: controllerHeaders,
+      }),
+      fetch(`/api/v1/evaluation/scoring-jobs?scope=${encodeURIComponent(scoreScope)}`, {
+        headers: controllerHeaders,
+      }),
+      fetch(`/api/v1/evaluation/normalisation/runs?scope=${encodeURIComponent(scoreScope)}`, {
+        headers: controllerHeaders,
+      }),
     ]);
     if (ebRes.ok) {
       const ebData = (await ebRes.json()) as { items: UploadBatchSessionView[] };
@@ -177,6 +241,18 @@ export function App() {
     if (shRes.ok) {
       const shData = (await shRes.json()) as { items: AnswerSheetView[] };
       setIngestedSheets(shData.items);
+    }
+    if (akRes.ok) {
+      const akData = (await akRes.json()) as { items: AnswerKeySummaryView[] };
+      setAnswerKeys(akData.items);
+    }
+    if (sjRes.ok) {
+      const sjData = (await sjRes.json()) as { items: ScoringJobView[] };
+      setScoringJobs(sjData.items);
+    }
+    if (nrRes.ok) {
+      const nrData = (await nrRes.json()) as { items: NormalisationRunView[] };
+      setNormRuns(nrData.items);
     }
   }
 
@@ -557,6 +633,120 @@ export function App() {
     await refreshEvaluationState();
   }
 
+  async function handlePublishProvisionalKey() {
+    setScoreMessage(`Publishing 150-question PROVISIONAL key for ${scoreScope}/${keyShiftCode}...`);
+    const questions = Array.from({ length: 150 }, (_, idx) => ({
+      questionNo: idx + 1,
+      correctOptions: [['A', 'B', 'C', 'D'][idx % 4]!],
+      isDropped: false,
+    }));
+    const res = await fetch('/api/v1/evaluation/answer-keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      body: JSON.stringify({
+        scope: scoreScope,
+        shiftCode: keyShiftCode,
+        stage: 'PROVISIONAL',
+        questions,
+      }),
+    });
+    const data = (await res.json()) as { error?: string; answerKey?: { version: number } };
+    setScoreMessage(
+      res.ok
+        ? `Provisional key v${data.answerKey?.version} queued for background scoring.`
+        : (data.error ?? `HTTP ${res.status}`),
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    await refreshEvaluationState();
+  }
+
+  async function handleReviseKeyThreeAndDropOne() {
+    setScoreMessage(`Revising 3 answers and dropping 1 question on ${scoreScope}/${keyShiftCode}...`);
+    const res = await fetch('/api/v1/evaluation/answer-keys/revise', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      body: JSON.stringify({
+        scope: scoreScope,
+        shiftCode: keyShiftCode,
+        revisionReason: 'Revised Q1, Q2, Q3 (multi-correct) and dropped Q4',
+        changes: [
+          { questionNo: 1, correctOptions: ['B'] },
+          { questionNo: 2, correctOptions: ['C', 'D'] },
+          { questionNo: 3, correctOptions: ['A'] },
+          { questionNo: 4, isDropped: true },
+        ],
+      }),
+    });
+    const data = (await res.json()) as { error?: string; answerKey?: { version: number } };
+    setScoreMessage(
+      res.ok
+        ? `Revised key v${data.answerKey?.version} queued for re-scoring.`
+        : (data.error ?? `HTTP ${res.status}`),
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    await refreshEvaluationState();
+  }
+
+  async function handleRunNormalisation() {
+    setScoreMessage(`Running completeness-checked normalisation for ${scoreScope}...`);
+    const res = await fetch('/api/v1/evaluation/normalisation/run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      body: JSON.stringify({ scope: scoreScope }),
+    });
+    const data = (await res.json()) as {
+      error?: string;
+      version?: number;
+      overallMean?: number;
+      overallStdDev?: number;
+    };
+    setScoreMessage(
+      res.ok
+        ? `Normalisation run v${data.version} completed (mean=${data.overallMean}, sd=${data.overallStdDev}).`
+        : (data.error ?? `HTTP ${res.status}`),
+    );
+    await refreshEvaluationState();
+  }
+
+  async function handleInspectScoreDiff() {
+    if (!diffRollNumber.trim()) return;
+    const res = await fetch(
+      `/api/v1/evaluation/admin/sheets/${encodeURIComponent(diffRollNumber.trim())}/score-diff`,
+      { headers: { 'x-admin-role': 'CONTROLLER' } },
+    );
+    if (res.ok) {
+      setScoreDiff((await res.json()) as ScoreDiffView);
+      setScoreMessage(`Loaded admin preview score comparison for ${diffRollNumber}.`);
+    } else {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      setScoreMessage(err.error ?? `HTTP ${res.status}`);
+    }
+  }
+
+  async function handlePublishFinalResults() {
+    const res = await fetch('/api/v1/results/publications/publish', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      body: JSON.stringify({ scope: scoreScope }),
+    });
+    const data = (await res.json()) as { error?: string; status?: string; normalisationVersion?: number };
+    setScoreMessage(
+      res.ok
+        ? `Published final results (normalisation v${data.normalisationVersion}, status=${data.status}).`
+        : (data.error ?? `Publish blocked: HTTP ${res.status}`),
+    );
+  }
+
+  async function handleLookupCandidateResult() {
+    if (!diffRollNumber.trim()) return;
+    const res = await fetch(
+      `/api/v1/results/by-roll/${encodeURIComponent(diffRollNumber.trim())}`,
+      { headers: currentApp ? { 'x-candidate-id': currentApp.candidateId } : {} },
+    );
+    const data = await res.json().catch(() => ({}));
+    setCandidateResultJson(JSON.stringify({ status: res.status, ...data }, null, 2));
+  }
+
   const canPayFee =
     currentApp !== null &&
     !currentApp.feeWaiverEligible &&
@@ -814,6 +1004,91 @@ export function App() {
             </li>
           ))}
         </ul>
+      </section>
+
+      <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
+        <h2>Answer Keys, Re-Scoring &amp; Normalisation (Scenario 10)</h2>
+        <p style={{ fontSize: '0.9rem', color: '#475569' }}>
+          <strong>Controller Admin Preview</strong> (unpublished data isolated from candidates until final revised key publication)
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.5rem' }}>
+          <input value={scoreScope} onChange={(e) => setScoreScope(e.target.value)} placeholder="Exam Scope (GLOBAL)" />
+          <input value={keyShiftCode} onChange={(e) => setKeyShiftCode(e.target.value)} placeholder="Shift Code (SHIFT_1)" />
+          <input value={diffRollNumber} onChange={(e) => setDiffRollNumber(e.target.value)} placeholder="Roll Number for Diff / Result" />
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => void handlePublishProvisionalKey()}>
+            Publish Provisional Key (v1)
+          </button>
+          <button type="button" onClick={() => void handleReviseKeyThreeAndDropOne()}>
+            Revise Key (+3 edits, 1 drop)
+          </button>
+          <button type="button" onClick={() => void handleRunNormalisation()}>
+            Run Normalisation
+          </button>
+          <button type="button" onClick={() => void handleInspectScoreDiff()}>
+            Inspect Admin Marks Diff
+          </button>
+          <button type="button" onClick={() => void handlePublishFinalResults()}>
+            Publish Final Results
+          </button>
+          <button type="button" onClick={() => void handleLookupCandidateResult()}>
+            Candidate Result Lookup
+          </button>
+        </div>
+
+        {scoreMessage && (
+          <p style={{ marginTop: '0.75rem', padding: '0.5rem', background: '#f8fafc', borderRadius: 4 }}>
+            {scoreMessage}
+          </p>
+        )}
+
+        <h3>Answer Keys ({answerKeys.length}) &amp; Scoring Jobs ({scoringJobs.length})</h3>
+        <ul>
+          {answerKeys.map((k) => (
+            <li key={k.id}>
+              {k.scope}/{k.shiftCode} v{k.version} (<strong>{k.stage}</strong>)
+              {k.revisionReason ? ` — ${k.revisionReason}` : ''}
+            </li>
+          ))}
+          {scoringJobs.slice(0, 10).map((j) => (
+            <li key={j.id}>
+              Job {j.shiftCode} v{j.keyVersion} ({j.stage}): <strong>{j.status}</strong> ({j.scoredSheets}/{j.totalSheets} sheets)
+            </li>
+          ))}
+        </ul>
+
+        <h3>Normalisation Runs ({normRuns.length})</h3>
+        <ul>
+          {normRuns.map((n) => (
+            <li key={n.id}>
+              v{n.version} (<strong>{n.stage}</strong>) — {n.totalSheets} sheets | mean={n.overallMean}, sd={n.overallStdDev}
+              {n.zeroStdDevFallback ? ' [zero-SD fallback]' : ''}
+            </li>
+          ))}
+        </ul>
+
+        {scoreDiff && (
+          <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#f8fafc', borderRadius: 4 }}>
+            <strong>Marks Comparison Preview ({scoreDiff.rollNumber}):</strong>{' '}
+            v{scoreDiff.fromVersion.keyVersion} raw={scoreDiff.fromVersion.rawMarks} → v{scoreDiff.toVersion.keyVersion} raw={scoreDiff.toVersion.rawMarks} (Δ {scoreDiff.rawDelta >= 0 ? '+' : ''}{scoreDiff.rawDelta})
+            {scoreDiff.normalisedDelta !== null && (
+              <> | normalised: {scoreDiff.fromVersion.normalisedMarks} → {scoreDiff.toVersion.normalisedMarks} (Δ {scoreDiff.normalisedDelta >= 0 ? '+' : ''}{scoreDiff.normalisedDelta})</>
+            )}
+            <ul>
+              {scoreDiff.changedQuestions.map((cq) => (
+                <li key={cq.questionNo}>{cq.reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {candidateResultJson && (
+          <pre style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#0f172a', color: '#e2e8f0', borderRadius: 4, overflowX: 'auto' }}>
+            {candidateResultJson}
+          </pre>
+        )}
       </section>
     </main>
   );

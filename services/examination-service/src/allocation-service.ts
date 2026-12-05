@@ -693,15 +693,30 @@ export class ExaminationAllocationService {
         },
       },
     });
-    return rows.map((r) => ({
-      rollNumber: r.rollNumber,
-      applicationId: r.applicationId,
-      candidateId: r.candidateId,
-      centreCode: r.centreShift.centre.code,
-      districtCode: r.centreShift.centre.districtCode,
-      shiftCode: r.centreShift.shiftCode,
-      status: r.status,
-    }));
+    const appIds = rows.map((r) => r.applicationId);
+    const applicants =
+      appIds.length > 0
+        ? await this.prisma.eligibleApplicant.findMany({
+            where: { applicationId: { in: appIds } },
+            select: { applicationId: true, fullName: true, dob: true },
+          })
+        : [];
+    const byAppId = new Map(applicants.map((a) => [a.applicationId, a]));
+
+    return rows.map((r) => {
+      const applicant = byAppId.get(r.applicationId);
+      return {
+        rollNumber: r.rollNumber,
+        applicationId: r.applicationId,
+        candidateId: r.candidateId,
+        fullName: applicant?.fullName ?? null,
+        dob: applicant?.dob ?? null,
+        centreCode: r.centreShift.centre.code,
+        districtCode: r.centreShift.centre.districtCode,
+        shiftCode: r.centreShift.shiftCode,
+        status: r.status,
+      };
+    });
   }
 
   async getAllocationByApplication(applicationId: string) {

@@ -16,6 +16,7 @@ import { buildEvaluationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
 import { HttpRollResolver, SheetIngestionService } from './ingestion-service';
+import { ScoringAndNormalisationService } from './scoring-service';
 
 async function main() {
   const config = loadConfig();
@@ -49,10 +50,13 @@ async function main() {
     config.S3_BUCKET_SHEETS,
   );
 
+  const scoringService = new ScoringAndNormalisationService(prisma, clock, logger);
+
   const app = buildEvaluationApp({
     logger,
     clock,
     ingestionService,
+    scoringService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

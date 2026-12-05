@@ -92,6 +92,28 @@ export const sheetIngestedPayloadSchema = z.object({
   shiftCode: z.string().min(1),
 });
 
+export const answerKeyRevisedPayloadSchema = z.object({
+  scope: z.string().min(1),
+  shiftCode: z.string().min(1),
+  answerKeyId: z.string().uuid(),
+  keyVersion: z.number().int().positive(),
+  stage: z.enum(['PROVISIONAL', 'REVISED']),
+  revisionReason: z.string().nullable().optional(),
+  scoringJobId: z.string().uuid(),
+});
+
+export const scoringCompletedPayloadSchema = z.object({
+  scope: z.string().min(1),
+  normalisationRunId: z.string().uuid(),
+  normalisationVersion: z.number().int().positive(),
+  stage: z.enum(['PROVISIONAL', 'REVISED']),
+  totalSheets: z.number().int().min(0),
+  overallMean: z.number(),
+  overallStdDev: z.number(),
+  shiftCodes: z.array(z.string()),
+  answerKeyVersions: z.record(z.string(), z.number().int().positive()),
+});
+
 export type SmokePingPayload = z.infer<typeof smokePingPayloadSchema>;
 export type ApplicationPaymentConfirmedPayload = z.infer<
   typeof applicationPaymentConfirmedPayloadSchema
@@ -101,3 +123,5 @@ export type ApplicationPhotoUpdatedPayload = z.infer<
 >;
 export type AdmitCardRequestedPayload = z.infer<typeof admitCardRequestedPayloadSchema>;
 export type SheetIngestedPayload = z.infer<typeof sheetIngestedPayloadSchema>;
+export type AnswerKeyRevisedPayload = z.infer<typeof answerKeyRevisedPayloadSchema>;
+export type ScoringCompletedPayload = z.infer<typeof scoringCompletedPayloadSchema>;

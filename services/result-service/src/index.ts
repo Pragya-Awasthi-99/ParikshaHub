@@ -8,10 +8,12 @@ import {
   QUEUES,
   RabbitClient,
   registerGracefulShutdown,
+  scoringCompletedPayloadSchema,
 } from '@parikshahub/shared';
 import { buildResultApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
+import { HttpEvaluationExporter, ResultProjectionService } from './result-service';
 
 async function main() {
   const config = loadConfig();
@@ -20,12 +22,30 @@ async function main() {
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 
+  await rabbit.connect();
+
+  const resultService = new ResultProjectionService(
+    prisma,
+    clock,
+    logger,
+    new HttpEvaluationExporter(config.EVALUATION_URL, config.TEST_CONTROL_TOKEN),
+  );
+
   await rabbit.ensureQueue({
     queue: QUEUES.RESULT_PROJECTION,
     routingKeys: [EVENT_TYPES.SCORING_COMPLETED, EVENT_TYPES.ANSWER_KEY_REVISED],
   });
 
   await rabbit.consume(QUEUES.RESULT_PROJECTION, 10, async (envelope) => {
+    if (envelope.eventType === EVENT_TYPES.SCORING_COMPLETED) {
+      const payload = scoringCompletedPayloadSchema.parse(envelope.payload);
+      await resultService.handleScoringCompletedEvent({
+        eventId: envelope.eventId,
+        payload,
+      });
+      return;
+    }
+
     await prisma.processedEvent.upsert({
       where: {
         eventId_consumerName: {
@@ -39,7 +59,6 @@ async function main() {
         consumerName: 'result-projection-consumer',
       },
     });
-    logger.info({ eventId: envelope.eventId, eventType: envelope.eventType }, 'Processed result projection event (foundation stub)');
   });
 
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
@@ -48,6 +67,7 @@ async function main() {
   const app = buildResultApp({
     logger,
     clock,
+    resultService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

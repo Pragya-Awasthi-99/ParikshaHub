@@ -25,7 +25,7 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
 
     const info = await request(app).get('/api/v1/evaluation/info');
     expect(info.status).toBe(200);
-    expect(info.body.status).toBe('scenario-7-ready');
+    expect(info.body.status).toBe('scenario-10-ready');
   });
 
   it('computes sha256 digests and validates PNG/JPEG magic bytes', () => {
@@ -137,5 +137,29 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
       .send({ sequenceNo: 2, imageSha256: sha });
     expect(missingChunks.status).toBe(409);
     expect(missingChunks.body.details.missingChunkIndices).toEqual([1, 2]);
+  });
+
+  it('blocks unpublished admin previews without CONTROLLER role', async () => {
+    const logger = createLogger('evaluation-service-test', 'error');
+    const mockScoring = {
+      getAdminMeritPreview: vi.fn().mockResolvedValue({ previewOnly: true, published: false, items: [] }),
+    };
+    const app = buildEvaluationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      scoringService: mockScoring as never,
+    });
+
+    const unauth = await request(app).get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL');
+    expect(unauth.status).toBe(403);
+
+    const auth = await request(app)
+      .get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL')
+      .set('x-admin-role', 'CONTROLLER');
+    expect(auth.status).toBe(200);
+    expect(auth.body.published).toBe(false);
+    expect(auth.body.previewOnly).toBe(true);
   });
 });
