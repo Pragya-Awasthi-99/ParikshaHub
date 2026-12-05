@@ -7,6 +7,64 @@ interface ServiceProbe {
   detail?: string;
 }
 
+interface ApplicationView {
+  id: string;
+  applicationNumber: string;
+  status: string;
+  feeWaiverEligible: boolean;
+  feeAmountInr: number;
+  paymentMode: string | null;
+  districtPref1: string;
+  districtPref2: string;
+  districtPref3: string;
+  latestPaymentStatus?: string;
+  latestPaymentNote?: string;
+}
+
+interface CentreShiftView {
+  id: string;
+  shiftCode: string;
+  totalSeats: number;
+  groundFloorSeats: number;
+  scribeSeats: number;
+  allocatedCount: number;
+  allocatedGroundFloor: number;
+  allocatedScribe: number;
+}
+
+interface ExamCentreView {
+  id: string;
+  code: string;
+  name: string;
+  districtCode: string;
+  shifts: CentreShiftView[];
+}
+
+interface AllocationRunView {
+  id: string;
+  status: string;
+  totalApplicants: number;
+  allocatedCount: number;
+  unallocatedCount: number;
+  deterministicHash: string | null;
+  durationMs: number | null;
+}
+
+interface SeatAllocationView {
+  id: string;
+  applicationId: string;
+  rollNumber: string;
+  seatNumber: number;
+  matchedPreference: number;
+  centreShift: {
+    shiftCode: string;
+    centre: {
+      code: string;
+      districtCode: string;
+    };
+  };
+}
+
 const PROBES: Array<{ name: string; path: string }> = [
   { name: 'Application Service', path: '/api/v1/applications/info' },
   { name: 'Examination Service', path: '/api/v1/examination/info' },
@@ -16,15 +74,73 @@ const PROBES: Array<{ name: string; path: string }> = [
   { name: 'Vendor Simulators', path: '/simulators/info' },
 ];
 
+const DISTRICTS = ['D01', 'D02', 'D03', 'D04', 'D05'];
+
+function formatApplicationStatus(app: ApplicationView): string {
+  if (app.status === 'CONFIRMED' && app.feeWaiverEligible) {
+    return 'Application Confirmed (Full Fee Waiver Applied — ₹0 due)';
+  }
+  if (app.status === 'CONFIRMED') {
+    return 'Application Confirmed (₹500 Examination Fee Captured)';
+  }
+  if (app.latestPaymentStatus === 'PENDING_GATEWAY') {
+    return 'Payment Pending Verification at Gateway (No duplicate charge will be made)';
+  }
+  if (app.latestPaymentStatus === 'FAILED') {
+    return 'Previous Payment Attempt Failed — Ready to Retry ₹500 Fee';
+  }
+  return 'Awaiting ₹500 Examination Fee Payment';
+}
+
 export function App() {
   const [services, setServices] = useState<ServiceProbe[]>(
     PROBES.map((p) => ({ ...p, status: 'loading' })),
   );
+
+  // Scenario 1 state
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [category, setCategory] = useState<'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD'>('GENERAL');
-  const [appId, setAppId] = useState('');
-  const [statusLog, setStatusLog] = useState<string>('');
+  const [requiresGroundFloor, setRequiresGroundFloor] = useState(false);
+  const [requiresScribe, setRequiresScribe] = useState(false);
+  const [pref1, setPref1] = useState('D01');
+  const [pref2, setPref2] = useState('D02');
+  const [pref3, setPref3] = useState('D03');
+  const [currentApp, setCurrentApp] = useState<ApplicationView | null>(null);
+  const [appMessage, setAppMessage] = useState('');
+  const [appSeatResult, setAppSeatResult] = useState<string>('');
+
+  // Scenario 2 state
+  const [centreCode, setCentreCode] = useState('D01-C101');
+  const [centreName, setCentreName] = useState('Saptagiri Government College');
+  const [centreDistrict, setCentreDistrict] = useState('D01');
+  const [shiftSeats, setShiftSeats] = useState(200);
+  const [shiftGfSeats, setShiftGfSeats] = useState(40);
+  const [shiftScribeSeats, setShiftScribeSeats] = useState(10);
+  const [centres, setCentres] = useState<ExamCentreView[]>([]);
+  const [runs, setRuns] = useState<AllocationRunView[]>([]);
+  const [allocations, setAllocations] = useState<SeatAllocationView[]>([]);
+  const [examMessage, setExamMessage] = useState('');
+
+  async function refreshExaminationState() {
+    const [cRes, rRes, aRes] = await Promise.all([
+      fetch('/api/v1/examination/centres'),
+      fetch('/api/v1/examination/allocations/runs'),
+      fetch('/api/v1/examination/allocations?limit=50'),
+    ]);
+    if (cRes.ok) {
+      const cData = (await cRes.json()) as { items: ExamCentreView[] };
+      setCentres(cData.items);
+    }
+    if (rRes.ok) {
+      const rData = (await rRes.json()) as { items: AllocationRunView[] };
+      setRuns(rData.items);
+    }
+    if (aRes.ok) {
+      const aData = (await aRes.json()) as { items: SeatAllocationView[] };
+      setAllocations(aData.items);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -49,14 +165,30 @@ export function App() {
     ).then((results) => {
       if (active) setServices(results);
     });
+    void refreshExaminationState().catch(() => undefined);
     return () => {
       active = false;
     };
   }, []);
 
+  async function refreshApplication(appId: string) {
+    const res = await fetch(`/api/v1/applications/${appId}`);
+    if (!res.ok) return;
+    const data = (await res.json()) as ApplicationView & {
+      paymentIntents?: Array<{ status: string; reconciliationNote?: string }>;
+    };
+    const latest = data.paymentIntents?.[0];
+    setCurrentApp({
+      ...data,
+      latestPaymentStatus: latest?.status,
+      latestPaymentNote: latest?.reconciliationNote,
+    });
+  }
+
   async function handleRegisterAndApply(e: React.FormEvent) {
     e.preventDefault();
-    setStatusLog('Submitting registration and application...');
+    setAppMessage('Submitting candidate registration and application...');
+    setAppSeatResult('');
     try {
       const candRes = await fetch('/api/v1/candidates', {
         method: 'POST',
@@ -67,11 +199,13 @@ export function App() {
           fullName,
           dob: '1998-01-15',
           category,
+          requiresGroundFloor,
+          requiresScribe,
         }),
       });
-      const cand = await candRes.json();
-      if (!candRes.ok) {
-        setStatusLog(`Registration error: ${JSON.stringify(cand)}`);
+      const cand = (await candRes.json()) as { id?: string; error?: string };
+      if (!candRes.ok || !cand.id) {
+        setAppMessage(`Could not register candidate: ${cand.error ?? 'Unknown error'}`);
         return;
       }
 
@@ -80,43 +214,149 @@ export function App() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           candidateId: cand.id,
-          districtPref1: 'D01',
-          districtPref2: 'D02',
-          districtPref3: 'D03',
+          districtPref1: pref1,
+          districtPref2: pref2,
+          districtPref3: pref3,
         }),
       });
-      const appData = await appRes.json();
+      const appData = (await appRes.json()) as ApplicationView & { error?: string };
       if (!appRes.ok) {
-        setStatusLog(`Application error: ${JSON.stringify(appData)}`);
+        setAppMessage(`Could not submit application: ${appData.error ?? 'Unknown error'}`);
         return;
       }
-      setAppId(appData.id);
-      setStatusLog(
-        `Application ${appData.applicationNumber} created (${appData.status}, fee: ₹${appData.feeAmountInr}).`,
+      setCurrentApp(appData);
+      setAppMessage(
+        `Application ${appData.applicationNumber} submitted. ${formatApplicationStatus(appData)}.`,
       );
     } catch (err) {
-      setStatusLog(err instanceof Error ? err.message : 'Request failed');
+      setAppMessage(err instanceof Error ? err.message : 'Request failed');
     }
   }
 
   async function handlePayFee() {
-    if (!appId) return;
-    setStatusLog('Initiating ₹500 fee payment...');
-    const res = await fetch(`/api/v1/applications/${appId}/payments`, {
+    if (!currentApp || currentApp.feeWaiverEligible || currentApp.status === 'CONFIRMED') return;
+    setAppMessage('Processing ₹500 examination fee...');
+    const res = await fetch(`/api/v1/applications/${currentApp.id}/payments`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'idempotency-key': `web-${appId}`,
+        'idempotency-key': `web-${currentApp.id}`,
       },
     });
-    const data = await res.json();
-    setStatusLog(`Payment response (HTTP ${res.status}): ${JSON.stringify(data)}`);
+    const data = (await res.json()) as {
+      message?: string;
+      error?: string;
+      paymentIntent?: { status: string };
+    };
+    await refreshApplication(currentApp.id);
+    if (res.status === 200) {
+      setAppMessage('₹500 fee captured successfully. Application is now confirmed.');
+    } else if (res.status === 202) {
+      setAppMessage(
+        data.message ?? 'Gateway response pending; status verification in progress.',
+      );
+    } else {
+      setAppMessage(data.error ?? `Payment update returned status ${res.status}.`);
+    }
   }
 
+  async function handleCheckSeatAllocation() {
+    if (!currentApp) return;
+    const res = await fetch(`/api/v1/examination/allocations/by-application/${currentApp.id}`);
+    const data = (await res.json()) as {
+      error?: string;
+      applicant?: { eligibilityStatus: string; unallocatedReason?: string | null };
+      allocation?: SeatAllocationView | null;
+    };
+    if (!res.ok) {
+      setAppSeatResult(data.error ?? 'Allocation record not available yet.');
+      return;
+    }
+    if (data.allocation) {
+      setAppSeatResult(
+        `Allocated: Roll ${data.allocation.rollNumber} | Centre ${data.allocation.centreShift.centre.code} (${data.allocation.centreShift.centre.districtCode}) | ${data.allocation.centreShift.shiftCode} | Seat #${data.allocation.seatNumber} (Pref ${data.allocation.matchedPreference})`,
+      );
+    } else if (data.applicant?.eligibilityStatus === 'UNALLOCATED') {
+      setAppSeatResult(`Unallocated (${data.applicant.unallocatedReason ?? 'Capacity full'})`);
+    } else {
+      setAppSeatResult('Eligible for allocation — awaiting next allocation run.');
+    }
+  }
+
+  async function handleCreateCentre(e: React.FormEvent) {
+    e.preventDefault();
+    setExamMessage('Creating centre and shifts...');
+    const res = await fetch('/api/v1/examination/centres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: centreCode,
+        name: centreName,
+        districtCode: centreDistrict,
+        shifts: [
+          {
+            shiftCode: 'SHIFT_1',
+            startsAt: '2026-12-20T09:00:00.000Z',
+            totalSeats: shiftSeats,
+            groundFloorSeats: shiftGfSeats,
+            scribeSeats: shiftScribeSeats,
+          },
+          {
+            shiftCode: 'SHIFT_2',
+            startsAt: '2026-12-20T14:00:00.000Z',
+            totalSeats: shiftSeats,
+            groundFloorSeats: shiftGfSeats,
+            scribeSeats: shiftScribeSeats,
+          },
+        ],
+      }),
+    });
+    const data = (await res.json()) as { code?: string; error?: string };
+    if (!res.ok) {
+      setExamMessage(`Centre creation failed: ${data.error ?? 'Unknown error'}`);
+      return;
+    }
+    setExamMessage(`Centre ${data.code} created with SHIFT_1 and SHIFT_2.`);
+    await refreshExaminationState();
+  }
+
+  async function handleRunAllocation() {
+    setExamMessage('Queuing background deterministic allocation run...');
+    const res = await fetch('/api/v1/examination/allocations/run', { method: 'POST' });
+    const run = (await res.json()) as { id?: string; error?: string };
+    if (!res.ok || !run.id) {
+      setExamMessage(`Could not start allocation run: ${run.error ?? 'Unknown error'}`);
+      return;
+    }
+    setExamMessage(`Allocation run ${run.id} queued; waiting for worker...`);
+    for (let i = 0; i < 15; i += 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      const poll = await fetch(`/api/v1/examination/allocations/runs/${run.id}`);
+      if (poll.ok) {
+        const latest = (await poll.json()) as AllocationRunView;
+        if (latest.status === 'COMPLETED' || latest.status === 'FAILED') {
+          setExamMessage(
+            latest.status === 'COMPLETED'
+              ? `Allocation completed: ${latest.allocatedCount} allocated, ${latest.unallocatedCount} unallocated (hash ${latest.deterministicHash?.slice(0, 12)}...).`
+              : `Allocation run failed.`,
+          );
+          await refreshExaminationState();
+          return;
+        }
+      }
+    }
+    await refreshExaminationState();
+  }
+
+  const canPayFee =
+    currentApp !== null &&
+    !currentApp.feeWaiverEligible &&
+    currentApp.status !== 'CONFIRMED';
+
   return (
-    <main style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 880, margin: '2rem auto', padding: '0 1rem' }}>
+    <main style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 960, margin: '2rem auto', padding: '0 1rem' }}>
       <h1>ParikshaHub Platform</h1>
-      <p>Saptagiri State Recruitment Board — Service Health &amp; Candidate Fee Portal</p>
+      <p>Saptagiri State Recruitment Board — Service Health, Fee Portal &amp; Seat Allocation</p>
 
       <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '1rem' }}>
         <thead>
@@ -140,22 +380,10 @@ export function App() {
       </table>
 
       <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
-        <h2>Candidate Application &amp; Fee Payment (Scenario 1)</h2>
-        <form onSubmit={handleRegisterAndApply} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            placeholder="Full Name"
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            required
-          />
-          <input
-            type="email"
-            placeholder="Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
+        <h2>Candidate Registration, Preferences &amp; Fee Payment</h2>
+        <form onSubmit={handleRegisterAndApply} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input type="text" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+          <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           <select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
             <option value="GENERAL">GENERAL (₹500)</option>
             <option value="OBC">OBC (₹500)</option>
@@ -164,17 +392,122 @@ export function App() {
             <option value="ST">ST (Waived ₹0)</option>
             <option value="PWD">PWD (Waived ₹0)</option>
           </select>
+          <label>
+            Pref 1:{' '}
+            <select value={pref1} onChange={(e) => setPref1(e.target.value)}>
+              {DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </label>
+          <label>
+            Pref 2:{' '}
+            <select value={pref2} onChange={(e) => setPref2(e.target.value)}>
+              {DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </label>
+          <label>
+            Pref 3:{' '}
+            <select value={pref3} onChange={(e) => setPref3(e.target.value)}>
+              {DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" checked={requiresGroundFloor} onChange={(e) => setRequiresGroundFloor(e.target.checked)} />
+            Ground Floor
+          </label>
+          <label>
+            <input type="checkbox" checked={requiresScribe} onChange={(e) => setRequiresScribe(e.target.checked)} />
+            Scribe
+          </label>
           <button type="submit">Register &amp; Apply</button>
-          {appId && (
-            <button type="button" onClick={() => void handlePayFee()}>
-              Pay ₹500 Fee
-            </button>
-          )}
         </form>
-        {statusLog && (
-          <pre style={{ marginTop: '1rem', background: '#f8fafc', padding: '0.75rem', overflowX: 'auto' }}>
-            {statusLog}
-          </pre>
+
+        {currentApp && (
+          <div style={{ marginTop: '1rem', padding: '0.75rem', background: '#f8fafc', borderRadius: 4 }}>
+            <div><strong>Application:</strong> {currentApp.applicationNumber}</div>
+            <div><strong>Status:</strong> {formatApplicationStatus(currentApp)}</div>
+            <div><strong>Preferences:</strong> {currentApp.districtPref1}, {currentApp.districtPref2}, {currentApp.districtPref3}</div>
+            <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem' }}>
+              {canPayFee && (
+                <button type="button" onClick={() => void handlePayFee()}>
+                  Pay ₹500 Fee
+                </button>
+              )}
+              {currentApp.status === 'CONFIRMED' && (
+                <button type="button" onClick={() => void handleCheckSeatAllocation()}>
+                  Check Seat Allocation
+                </button>
+              )}
+            </div>
+            {appSeatResult && <div style={{ marginTop: '0.5rem' }}><strong>Seat:</strong> {appSeatResult}</div>}
+          </div>
+        )}
+        {appMessage && <p style={{ marginTop: '0.75rem' }}>{appMessage}</p>}
+      </section>
+
+      <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
+        <h2>Examination Centres &amp; Deterministic Seat Allocation (Scenario 2)</h2>
+        <form onSubmit={handleCreateCentre} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input type="text" placeholder="Centre Code" value={centreCode} onChange={(e) => setCentreCode(e.target.value)} required />
+          <input type="text" placeholder="Centre Name" value={centreName} onChange={(e) => setCentreName(e.target.value)} required />
+          <select value={centreDistrict} onChange={(e) => setCentreDistrict(e.target.value)}>
+            {DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+          <label>Seats/shift: <input type="number" min={1} max={1200} value={shiftSeats} onChange={(e) => setShiftSeats(Number(e.target.value))} style={{ width: 70 }} /></label>
+          <label>GF: <input type="number" min={0} max={1200} value={shiftGfSeats} onChange={(e) => setShiftGfSeats(Number(e.target.value))} style={{ width: 60 }} /></label>
+          <label>Scribe: <input type="number" min={0} max={1200} value={shiftScribeSeats} onChange={(e) => setShiftScribeSeats(Number(e.target.value))} style={{ width: 60 }} /></label>
+          <button type="submit">Add Centre</button>
+          <button type="button" onClick={() => void handleRunAllocation()}>Run Background Allocation</button>
+          <button type="button" onClick={() => void refreshExaminationState()}>Refresh</button>
+        </form>
+        {examMessage && <p style={{ marginTop: '0.75rem' }}>{examMessage}</p>}
+
+        <h3>Centres ({centres.length})</h3>
+        <ul>
+          {centres.map((c) => (
+            <li key={c.id}>
+              <strong>{c.code}</strong> ({c.districtCode}) — {c.name}:{' '}
+              {c.shifts.map((s) => `${s.shiftCode} [${s.allocatedCount}/${s.totalSeats}, GF ${s.allocatedGroundFloor}/${s.groundFloorSeats}, Scribe ${s.allocatedScribe}/${s.scribeSeats}]`).join(' | ')}
+            </li>
+          ))}
+        </ul>
+
+        <h3>Recent Allocation Runs</h3>
+        <ul>
+          {runs.map((r) => (
+            <li key={r.id}>
+              {r.status} — {r.allocatedCount} allocated, {r.unallocatedCount} unallocated, {r.durationMs ?? 0}ms, hash: <code>{r.deterministicHash?.slice(0, 16) ?? 'pending'}</code>
+            </li>
+          ))}
+        </ul>
+
+        {allocations.length > 0 && (
+          <>
+            <h3>Allocated Seats (showing {allocations.length})</h3>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
+                  <th>Roll Number</th>
+                  <th>Centre</th>
+                  <th>District</th>
+                  <th>Shift</th>
+                  <th>Seat</th>
+                  <th>Pref</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allocations.map((a) => (
+                  <tr key={a.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <td><code>{a.rollNumber}</code></td>
+                    <td>{a.centreShift.centre.code}</td>
+                    <td>{a.centreShift.centre.districtCode}</td>
+                    <td>{a.centreShift.shiftCode}</td>
+                    <td>{a.seatNumber}</td>
+                    <td>{a.matchedPreference}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </section>
     </main>

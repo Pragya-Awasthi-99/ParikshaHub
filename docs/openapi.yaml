@@ -142,6 +142,67 @@ paths:
       responses:
         "200":
           description: Reconciled payment intent state
+  /api/v1/examination/centres:
+    post:
+      summary: Create an examination centre and shift capacities
+      responses:
+        "201":
+          description: Centre and shifts created
+        "400":
+          description: Invalid capacity bounds
+        "409":
+          description: Centre code already exists
+    get:
+      summary: List examination centres, shifts, and current allocations
+      responses:
+        "200":
+          description: Centre list
+  /api/v1/examination/capacity:
+    get:
+      summary: Validate global and per-district seat & accessibility capacity against eligible demand
+      responses:
+        "200":
+          description: Capacity summary
+  /api/v1/examination/allocations/run:
+    post:
+      summary: Queue a deterministic background seat allocation run
+      responses:
+        "202":
+          description: Allocation run queued via transactional outbox
+  /api/v1/examination/allocations/runs:
+    get:
+      summary: List recent seat allocation runs
+      responses:
+        "200":
+          description: Allocation runs
+  /api/v1/examination/allocations/runs/{runId}:
+    get:
+      summary: Get status, counts, and deterministic hash for an allocation run
+      parameters:
+        - in: path
+          name: runId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Allocation run status
+  /api/v1/examination/allocations:
+    get:
+      summary: List allocated seats (paginated/capped)
+      responses:
+        "200":
+          description: Seat allocations
+  /api/v1/examination/allocations/by-application/{applicationId}:
+    get:
+      summary: Get seat allocation or unallocated status for an application
+      parameters:
+        - in: path
+          name: applicationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Applicant status and seat allocation (if allocated)
   /simulators/department/webhook:
     post:
       summary: Recruiting department signed selection notification webhook

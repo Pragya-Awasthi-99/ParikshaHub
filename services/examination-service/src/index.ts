@@ -10,6 +10,7 @@ import {
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
+import { ExaminationAllocationService } from './allocation-service';
 import { buildExaminationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
@@ -32,9 +33,12 @@ async function main() {
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
+  const allocationService = new ExaminationAllocationService(prisma, clock, logger);
+
   const app = buildExaminationApp({
     logger,
     clock,
+    allocationService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

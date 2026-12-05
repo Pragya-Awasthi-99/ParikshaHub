@@ -41,3 +41,93 @@ model ProcessedEvent {
   @@id([eventId, consumerName])
   @@map("processed_events")
 }
+
+model ExamCentre {
+  id           String        @id @default(uuid()) @db.Uuid
+  code         String        @unique
+  name         String
+  districtCode String        @map("district_code")
+  active       Boolean       @default(true)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  shifts       CentreShift[]
+
+  @@index([districtCode, active])
+  @@map("exam_centres")
+}
+
+model CentreShift {
+  id                   String           @id @default(uuid()) @db.Uuid
+  centreId             String           @db.Uuid @map("centre_id")
+  shiftCode            String           @map("shift_code")
+  startsAt             DateTime         @map("starts_at")
+  totalSeats           Int              @map("total_seats")
+  groundFloorSeats     Int              @map("ground_floor_seats")
+  scribeSeats          Int              @map("scribe_seats")
+  allocatedCount       Int              @default(0) @map("allocated_count")
+  allocatedGroundFloor Int              @default(0) @map("allocated_ground_floor")
+  allocatedScribe      Int              @default(0) @map("allocated_scribe")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+  centre               ExamCentre       @relation(fields: [centreId], references: [id])
+  allocations          SeatAllocation[]
+
+  @@unique([centreId, shiftCode])
+  @@map("centre_shifts")
+}
+
+model EligibleApplicant {
+  applicationId       String   @id @db.Uuid @map("application_id")
+  applicationNumber   String   @unique @map("application_number")
+  candidateId         String   @unique @db.Uuid @map("candidate_id")
+  districtPref1       String   @map("district_pref_1")
+  districtPref2       String   @map("district_pref_2")
+  districtPref3       String   @map("district_pref_3")
+  requiresGroundFloor Boolean  @default(false) @map("requires_ground_floor")
+  requiresScribe      Boolean  @default(false) @map("requires_scribe")
+  submittedAt         DateTime @map("submitted_at")
+  confirmedAt         DateTime @map("confirmed_at")
+  eligibilityStatus   String   @default("ELIGIBLE") @map("eligibility_status")
+  unallocatedReason   String?  @map("unallocated_reason")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  @@index([submittedAt, applicationId])
+  @@map("eligible_applicants")
+}
+
+model AllocationRun {
+  id                String           @id @default(uuid()) @db.Uuid
+  status            String
+  totalApplicants   Int              @default(0) @map("total_applicants")
+  allocatedCount    Int              @default(0) @map("allocated_count")
+  unallocatedCount  Int              @default(0) @map("unallocated_count")
+  deterministicHash String?          @map("deterministic_hash")
+  durationMs        Int?             @map("duration_ms")
+  errorMessage      String?          @map("error_message")
+  startedAt         DateTime?        @map("started_at")
+  completedAt       DateTime?        @map("completed_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  allocations       SeatAllocation[]
+
+  @@map("allocation_runs")
+}
+
+model SeatAllocation {
+  id                String        @id @default(uuid()) @db.Uuid
+  allocationRunId   String        @db.Uuid @map("allocation_run_id")
+  applicationId     String        @unique @db.Uuid @map("application_id")
+  candidateId       String        @unique @db.Uuid @map("candidate_id")
+  centreShiftId     String        @db.Uuid @map("centre_shift_id")
+  seatNumber        Int           @map("seat_number")
+  matchedPreference Int           @map("matched_preference")
+  rollNumber        String        @unique @map("roll_number")
+  status            String        @default("ACTIVE")
+  allocatedAt       DateTime      @default(now()) @map("allocated_at")
+  allocationRun     AllocationRun @relation(fields: [allocationRunId], references: [id])
+  centreShift       CentreShift   @relation(fields: [centreShiftId], references: [id])
+
+  @@unique([centreShiftId, seatNumber])
+  @@index([allocationRunId])
+  @@map("seat_allocations")
+}

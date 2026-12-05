@@ -1,0 +1,595 @@
+import { randomUUID } from 'node:crypto';
+import {
+  type ApplicationPaymentConfirmedPayload,
+  type Clock,
+  createEventEnvelope,
+  EVENT_TYPES,
+  type Logger,
+} from '@parikshahub/shared';
+import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
+import { allocateSeatsDeterministically, type AllocatorApplicant, type AllocatorShift } from './allocator';
+
+export class ExamDomainError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+export interface CreateCentreInput {
+  code: string;
+  name: string;
+  districtCode: string;
+  shifts: Array<{
+    shiftCode: 'SHIFT_1' | 'SHIFT_2' | 'SHIFT_3';
+    startsAt: string;
+    totalSeats: number;
+    groundFloorSeats: number;
+    scribeSeats: number;
+  }>;
+}
+
+export interface BulkApplicantSeedItem {
+  applicationId: string;
+  applicationNumber: string;
+  candidateId: string;
+  districtPref1: string;
+  districtPref2: string;
+  districtPref3: string;
+  requiresGroundFloor: boolean;
+  requiresScribe: boolean;
+  submittedAt: string;
+  confirmedAt: string;
+}
+
+export class ExaminationAllocationService {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly clock: Clock,
+    private readonly logger: Logger,
+  ) {}
+
+  async createCentre(input: CreateCentreInput) {
+    for (const s of input.shifts) {
+      if (s.totalSeats < 0 || s.groundFloorSeats < 0 || s.scribeSeats < 0) {
+        throw new ExamDomainError(400, 'Seat capacities cannot be negative');
+      }
+      if (s.groundFloorSeats > s.totalSeats) {
+        throw new ExamDomainError(400, 'groundFloorSeats cannot exceed totalSeats');
+      }
+      if (s.scribeSeats > s.totalSeats) {
+        throw new ExamDomainError(400, 'scribeSeats cannot exceed totalSeats');
+      }
+    }
+
+    try {
+      return await this.prisma.examCentre.create({
+        data: {
+          code: input.code.trim().toUpperCase(),
+          name: input.name.trim(),
+          districtCode: input.districtCode.trim().toUpperCase(),
+          shifts: {
+            create: input.shifts.map((s) => ({
+              shiftCode: s.shiftCode,
+              startsAt: new Date(s.startsAt),
+              totalSeats: s.totalSeats,
+              groundFloorSeats: s.groundFloorSeats,
+              scribeSeats: s.scribeSeats,
+            })),
+          },
+        },
+        include: { shifts: true },
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ExamDomainError(409, `Centre code ${input.code} already exists`);
+      }
+      throw err;
+    }
+  }
+
+  async listCentres() {
+    return this.prisma.examCentre.findMany({
+      orderBy: { code: 'asc' },
+      include: {
+        shifts: {
+          orderBy: { shiftCode: 'asc' },
+        },
+      },
+    });
+  }
+
+  async getCapacitySummary() {
+    const [shifts, eligibleCounts] = await Promise.all([
+      this.prisma.centreShift.findMany({
+        include: { centre: true },
+      }),
+      this.prisma.eligibleApplicant.findMany({
+        select: {
+          districtPref1: true,
+          requiresGroundFloor: true,
+          requiresScribe: true,
+          eligibilityStatus: true,
+        },
+      }),
+    ]);
+
+    const byDistrict = new Map<
+      string,
+      {
+        districtCode: string;
+        totalSeats: number;
+        groundFloorSeats: number;
+        scribeSeats: number;
+        allocatedCount: number;
+        pref1Demand: number;
+        pref1GroundFloorDemand: number;
+        pref1ScribeDemand: number;
+      }
+    >();
+
+    const ensureDistrict = (code: string) => {
+      let row = byDistrict.get(code);
+      if (!row) {
+        row = {
+          districtCode: code,
+          totalSeats: 0,
+          groundFloorSeats: 0,
+          scribeSeats: 0,
+          allocatedCount: 0,
+          pref1Demand: 0,
+          pref1GroundFloorDemand: 0,
+          pref1ScribeDemand: 0,
+        };
+        byDistrict.set(code, row);
+      }
+      return row;
+    };
+
+    for (const s of shifts) {
+      if (!s.centre.active) continue;
+      const d = ensureDistrict(s.centre.districtCode);
+      d.totalSeats += s.totalSeats;
+      d.groundFloorSeats += s.groundFloorSeats;
+      d.scribeSeats += s.scribeSeats;
+      d.allocatedCount += s.allocatedCount;
+    }
+
+    for (const a of eligibleCounts) {
+      const d = ensureDistrict(a.districtPref1);
+      d.pref1Demand += 1;
+      if (a.requiresGroundFloor) d.pref1GroundFloorDemand += 1;
+      if (a.requiresScribe) d.pref1ScribeDemand += 1;
+    }
+
+    const districts = Array.from(byDistrict.values()).sort((a, b) =>
+      a.districtCode.localeCompare(b.districtCode),
+    );
+    const totals = districts.reduce(
+      (acc, d) => ({
+        totalSeats: acc.totalSeats + d.totalSeats,
+        groundFloorSeats: acc.groundFloorSeats + d.groundFloorSeats,
+        scribeSeats: acc.scribeSeats + d.scribeSeats,
+        allocatedCount: acc.allocatedCount + d.allocatedCount,
+        eligibleApplicants: acc.eligibleApplicants + d.pref1Demand,
+        groundFloorDemand: acc.groundFloorDemand + d.pref1GroundFloorDemand,
+        scribeDemand: acc.scribeDemand + d.pref1ScribeDemand,
+      }),
+      {
+        totalSeats: 0,
+        groundFloorSeats: 0,
+        scribeSeats: 0,
+        allocatedCount: 0,
+        eligibleApplicants: 0,
+        groundFloorDemand: 0,
+        scribeDemand: 0,
+      },
+    );
+
+    return {
+      totals,
+      sufficientGlobalCapacity:
+        totals.totalSeats >= totals.eligibleApplicants &&
+        totals.groundFloorSeats >= totals.groundFloorDemand &&
+        totals.scribeSeats >= totals.scribeDemand,
+      districts,
+    };
+  }
+
+  async upsertEligibleApplicantFromPaymentEvent(
+    tx: Prisma.TransactionClient,
+    payload: ApplicationPaymentConfirmedPayload,
+  ) {
+    await tx.eligibleApplicant.upsert({
+      where: { applicationId: payload.applicationId },
+      update: {
+        districtPref1: payload.districtPrefs[0].trim().toUpperCase(),
+        districtPref2: payload.districtPrefs[1].trim().toUpperCase(),
+        districtPref3: payload.districtPrefs[2].trim().toUpperCase(),
+        requiresGroundFloor: payload.requiresGroundFloor,
+        requiresScribe: payload.requiresScribe,
+        submittedAt: new Date(payload.submittedAt),
+        confirmedAt: new Date(payload.confirmedAt),
+      },
+      create: {
+        applicationId: payload.applicationId,
+        applicationNumber: payload.applicationNumber,
+        candidateId: payload.candidateId,
+        districtPref1: payload.districtPrefs[0].trim().toUpperCase(),
+        districtPref2: payload.districtPrefs[1].trim().toUpperCase(),
+        districtPref3: payload.districtPrefs[2].trim().toUpperCase(),
+        requiresGroundFloor: payload.requiresGroundFloor,
+        requiresScribe: payload.requiresScribe,
+        submittedAt: new Date(payload.submittedAt),
+        confirmedAt: new Date(payload.confirmedAt),
+        eligibilityStatus: 'ELIGIBLE',
+      },
+    });
+  }
+
+  async seedEligibleApplicantsBulk(items: BulkApplicantSeedItem[]): Promise<{ inserted: number }> {
+    const chunkSize = 10_000;
+    let totalInserted = 0;
+
+    for (let i = 0; i < items.length; i += chunkSize) {
+      const slice = items.slice(i, i + chunkSize);
+      const appIds: string[] = [];
+      const appNums: string[] = [];
+      const candIds: string[] = [];
+      const p1s: string[] = [];
+      const p2s: string[] = [];
+      const p3s: string[] = [];
+      const gfs: boolean[] = [];
+      const scribes: boolean[] = [];
+      const subs: Date[] = [];
+      const confs: Date[] = [];
+
+      for (const item of slice) {
+        appIds.push(item.applicationId);
+        appNums.push(item.applicationNumber);
+        candIds.push(item.candidateId);
+        p1s.push(item.districtPref1.toUpperCase());
+        p2s.push(item.districtPref2.toUpperCase());
+        p3s.push(item.districtPref3.toUpperCase());
+        gfs.push(item.requiresGroundFloor);
+        scribes.push(item.requiresScribe);
+        subs.push(new Date(item.submittedAt));
+        confs.push(new Date(item.confirmedAt));
+      }
+
+      const affected = await this.prisma.$executeRaw`
+        INSERT INTO eligible_applicants (
+          application_id, application_number, candidate_id,
+          district_pref_1, district_pref_2, district_pref_3,
+          requires_ground_floor, requires_scribe,
+          submitted_at, confirmed_at, eligibility_status,
+          created_at, updated_at
+        )
+        SELECT
+          u.app_id, u.app_num, u.cand_id,
+          u.p1, u.p2, u.p3,
+          u.gf, u.sc,
+          u.sub_at, u.conf_at, 'ELIGIBLE',
+          NOW(), NOW()
+        FROM unnest(
+          ${appIds}::uuid[],
+          ${appNums}::text[],
+          ${candIds}::uuid[],
+          ${p1s}::text[],
+          ${p2s}::text[],
+          ${p3s}::text[],
+          ${gfs}::boolean[],
+          ${scribes}::boolean[],
+          ${subs}::timestamptz[],
+          ${confs}::timestamptz[]
+        ) AS u(app_id, app_num, cand_id, p1, p2, p3, gf, sc, sub_at, conf_at)
+        ON CONFLICT (application_id) DO NOTHING
+      `;
+      totalInserted += Number(affected);
+    }
+
+    return { inserted: totalInserted };
+  }
+
+  async requestAllocationRun(correlationId: string) {
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(async (tx) => {
+      const run = await tx.allocationRun.create({
+        data: {
+          status: 'QUEUED',
+        },
+      });
+
+      const envelope = createEventEnvelope({
+        eventType: EVENT_TYPES.ALLOCATION_RUN_REQUESTED,
+        schemaVersion: 1,
+        correlationId,
+        occurredAt: now,
+        producer: 'examination-service',
+        aggregateId: run.id,
+        payload: {
+          allocationRunId: run.id,
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          id: envelope.eventId,
+          aggregateId: run.id,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.ALLOCATION_RUN_REQUESTED,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      return run;
+    });
+  }
+
+  async executeAllocationRun(allocationRunId: string, correlationId: string) {
+    const startedAt = await this.clock.now();
+
+    await this.prisma.allocationRun.update({
+      where: { id: allocationRunId },
+      data: { status: 'RUNNING', startedAt },
+    });
+
+    try {
+      const result = await this.prisma.$transaction(
+        async (tx) => {
+          // Serialize allocation runs across worker replicas using PostgreSQL transaction advisory lock
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260201)`;
+
+          const [rawShifts, rawApplicants] = await Promise.all([
+            tx.centreShift.findMany({
+              where: { centre: { active: true } },
+              include: { centre: true },
+            }),
+            tx.eligibleApplicant.findMany({
+              orderBy: [{ submittedAt: 'asc' }, { applicationId: 'asc' }],
+            }),
+          ]);
+
+          const engineShifts: AllocatorShift[] = rawShifts.map((s) => ({
+            centreShiftId: s.id,
+            centreCode: s.centre.code,
+            districtCode: s.centre.districtCode,
+            shiftCode: s.shiftCode,
+            totalSeats: s.totalSeats,
+            groundFloorSeats: s.groundFloorSeats,
+            scribeSeats: s.scribeSeats,
+          }));
+
+          const engineApplicants: AllocatorApplicant[] = rawApplicants.map((a) => ({
+            applicationId: a.applicationId,
+            applicationNumber: a.applicationNumber,
+            candidateId: a.candidateId,
+            districtPref1: a.districtPref1,
+            districtPref2: a.districtPref2,
+            districtPref3: a.districtPref3,
+            requiresGroundFloor: a.requiresGroundFloor,
+            requiresScribe: a.requiresScribe,
+            submittedAtMs: a.submittedAt.getTime(),
+          }));
+
+          const computed = allocateSeatsDeterministically(engineApplicants, engineShifts);
+
+          // Rebuild seat_allocations & reset shift counters atomically for deterministic idempotent re-runs
+          await tx.$executeRaw`DELETE FROM seat_allocations`;
+          await tx.$executeRaw`
+            UPDATE centre_shifts
+            SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
+          `;
+
+          // Bulk update centre_shifts counters
+          if (computed.shiftUsage.length > 0) {
+            const sIds = computed.shiftUsage.map((u) => u.centreShiftId);
+            const sTotal = computed.shiftUsage.map((u) => u.allocatedCount);
+            const sGf = computed.shiftUsage.map((u) => u.allocatedGroundFloor);
+            const sScribe = computed.shiftUsage.map((u) => u.allocatedScribe);
+
+            await tx.$executeRaw`
+              UPDATE centre_shifts AS cs
+              SET
+                allocated_count = u.tot,
+                allocated_ground_floor = u.gf,
+                allocated_scribe = u.sc,
+                updated_at = NOW()
+              FROM unnest(${sIds}::uuid[], ${sTotal}::int[], ${sGf}::int[], ${sScribe}::int[])
+                AS u(id, tot, gf, sc)
+              WHERE cs.id = u.id
+            `;
+          }
+
+          // Bulk insert seat_allocations in chunks of 20,000
+          const chunkSize = 20_000;
+          const completedAt = await this.clock.now();
+          for (let i = 0; i < computed.allocations.length; i += chunkSize) {
+            const chunk = computed.allocations.slice(i, i + chunkSize);
+            const ids = chunk.map(() => randomUUID());
+            const runIds = chunk.map(() => allocationRunId);
+            const appIds = chunk.map((a) => a.applicationId);
+            const candIds = chunk.map((a) => a.candidateId);
+            const shiftIds = chunk.map((a) => a.centreShiftId);
+            const seatNums = chunk.map((a) => a.seatNumber);
+            const prefs = chunk.map((a) => a.matchedPreference);
+            const rolls = chunk.map((a) => a.rollNumber);
+
+            await tx.$executeRaw`
+              INSERT INTO seat_allocations (
+                id, allocation_run_id, application_id, candidate_id,
+                centre_shift_id, seat_number, matched_preference, roll_number, status, allocated_at
+              )
+              SELECT
+                u.id, u.run_id, u.app_id, u.cand_id,
+                u.shift_id, u.seat_num, u.pref, u.roll, 'ACTIVE', ${completedAt}
+              FROM unnest(
+                ${ids}::uuid[],
+                ${runIds}::uuid[],
+                ${appIds}::uuid[],
+                ${candIds}::uuid[],
+                ${shiftIds}::uuid[],
+                ${seatNums}::int[],
+                ${prefs}::int[],
+                ${rolls}::text[]
+              ) AS u(id, run_id, app_id, cand_id, shift_id, seat_num, pref, roll)
+            `;
+          }
+
+          // Update eligibility_status on eligible_applicants
+          if (computed.allocations.length > 0) {
+            for (let i = 0; i < computed.allocations.length; i += chunkSize) {
+              const appIds = computed.allocations.slice(i, i + chunkSize).map((a) => a.applicationId);
+              await tx.$executeRaw`
+                UPDATE eligible_applicants
+                SET eligibility_status = 'ALLOCATED', unallocated_reason = NULL, updated_at = NOW()
+                WHERE application_id = ANY(${appIds}::uuid[])
+              `;
+            }
+          }
+
+          if (computed.unallocated.length > 0) {
+            for (let i = 0; i < computed.unallocated.length; i += chunkSize) {
+              const slice = computed.unallocated.slice(i, i + chunkSize);
+              const uAppIds = slice.map((u) => u.applicationId);
+              const uReasons = slice.map((u) => u.reason);
+              await tx.$executeRaw`
+                UPDATE eligible_applicants AS ea
+                SET eligibility_status = 'UNALLOCATED', unallocated_reason = u.reason, updated_at = NOW()
+                FROM unnest(${uAppIds}::uuid[], ${uReasons}::text[]) AS u(app_id, reason)
+                WHERE ea.application_id = u.app_id
+              `;
+            }
+          }
+
+          const updatedRun = await tx.allocationRun.update({
+            where: { id: allocationRunId },
+            data: {
+              status: 'COMPLETED',
+              totalApplicants: rawApplicants.length,
+              allocatedCount: computed.allocations.length,
+              unallocatedCount: computed.unallocated.length,
+              deterministicHash: computed.deterministicHash,
+              durationMs: computed.durationMs,
+              completedAt,
+            },
+          });
+
+          const outEnvelope = createEventEnvelope({
+            eventType: EVENT_TYPES.SEAT_ALLOCATED,
+            schemaVersion: 1,
+            correlationId,
+            occurredAt: completedAt,
+            producer: 'examination-service',
+            aggregateId: allocationRunId,
+            payload: {
+              allocationRunId,
+              totalApplicants: rawApplicants.length,
+              allocatedCount: computed.allocations.length,
+              unallocatedCount: computed.unallocated.length,
+              deterministicHash: computed.deterministicHash,
+            },
+          });
+
+          await tx.outboxEvent.create({
+            data: {
+              id: outEnvelope.eventId,
+              aggregateId: allocationRunId,
+              eventType: outEnvelope.eventType,
+              schemaVersion: outEnvelope.schemaVersion,
+              routingKey: EVENT_TYPES.SEAT_ALLOCATED,
+              payload: outEnvelope as unknown as Prisma.InputJsonValue,
+              status: 'PENDING',
+            },
+          });
+
+          return updatedRun;
+        },
+        { timeout: 120_000 },
+      );
+
+      this.logger.info(
+        {
+          allocationRunId,
+          allocatedCount: result.allocatedCount,
+          unallocatedCount: result.unallocatedCount,
+          deterministicHash: result.deterministicHash,
+          durationMs: result.durationMs,
+        },
+        'Deterministic seat allocation run completed',
+      );
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.prisma.allocationRun.update({
+        where: { id: allocationRunId },
+        data: { status: 'FAILED', errorMessage: msg.slice(0, 500) },
+      });
+      throw err;
+    }
+  }
+
+  async listAllocationRuns() {
+    return this.prisma.allocationRun.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+  }
+
+  async getAllocationRun(runId: string) {
+    const run = await this.prisma.allocationRun.findUnique({ where: { id: runId } });
+    if (!run) throw new ExamDomainError(404, 'AllocationRun not found');
+    return run;
+  }
+
+  async listAllocations(limit = 100) {
+    return this.prisma.seatAllocation.findMany({
+      take: Math.min(limit, 500),
+      orderBy: { rollNumber: 'asc' },
+      include: {
+        centreShift: {
+          include: { centre: true },
+        },
+      },
+    });
+  }
+
+  async getAllocationByApplication(applicationId: string) {
+    const applicant = await this.prisma.eligibleApplicant.findUnique({
+      where: { applicationId },
+    });
+    if (!applicant) {
+      throw new ExamDomainError(404, 'Eligible applicant not found for applicationId');
+    }
+
+    const allocation = await this.prisma.seatAllocation.findUnique({
+      where: { applicationId },
+      include: {
+        centreShift: {
+          include: { centre: true },
+        },
+      },
+    });
+
+    return {
+      applicant,
+      allocation,
+    };
+  }
+
+  async resetTestDataForScenario() {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`DELETE FROM seat_allocations`;
+      await tx.$executeRaw`DELETE FROM allocation_runs`;
+      await tx.$executeRaw`DELETE FROM eligible_applicants`;
+      await tx.$executeRaw`DELETE FROM centre_shifts`;
+      await tx.$executeRaw`DELETE FROM exam_centres`;
+    });
+  }
+}

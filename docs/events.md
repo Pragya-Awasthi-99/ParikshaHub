@@ -46,7 +46,7 @@ Every message uses the versioned envelope:
 
 ### `application.payment.confirmed` (`schemaVersion: 1`)
 - **Producer**: `application-service` (committed atomically into `outbox_events` with `Application.status = 'CONFIRMED'`, claimed via `SELECT ... FOR UPDATE SKIP LOCKED`, and published by `OutboxRelay`).
-- **Consumer**: `examination-worker` (`q.exam.allocation`, deduplicated via `processed_events(event_id, consumer_name)`).
+- **Consumer**: `examination-worker` (`q.exam.allocation`, deduplicated via `processed_events(event_id, consumer_name)` into `eligible_applicants`).
 - **Payload**:
 ```json
 {
@@ -65,6 +65,15 @@ Every message uses the versioned envelope:
   "confirmedAt": "2026-12-06T09:00:00.000Z"
 }
 ```
+
+### `examination.allocation.run-requested` (`schemaVersion: 1`)
+- **Producer**: `examination-service` (`POST /api/v1/examination/allocations/run`).
+- **Consumer**: `examination-worker` (`q.exam.allocation`), executing deterministic seat allocation under `pg_advisory_xact_lock`.
+- **Payload**: `{ "allocationRunId": "uuid" }`
+
+### `examination.seat.allocated` (`schemaVersion: 1`)
+- **Producer**: `examination-service` / `examination-worker` upon completing an `AllocationRun`.
+- **Payload**: `{ "allocationRunId": "uuid", "totalApplicants": 3000, "allocatedCount": 3000, "unallocatedCount": 0, "deterministicHash": "sha256-hex" }`
 
 ## 5. Department Webhook Verification
 

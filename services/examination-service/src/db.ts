@@ -15,16 +15,27 @@ export async function checkDbReady(): Promise<boolean> {
 export function createPrismaOutboxStore(): OutboxStore {
   return {
     async claimPending(limit: number) {
-      const rows = await prisma.outboxEvent.findMany({
-        where: { status: 'PENDING' },
-        orderBy: { createdAt: 'asc' },
-        take: limit,
-      });
+      const rows = await prisma.$queryRaw<
+        Array<{
+          id: string;
+          event_type: string;
+          schema_version: number;
+          routing_key: string;
+          payload: unknown;
+        }>
+      >`
+        SELECT id, event_type, schema_version, routing_key, payload
+        FROM outbox_events
+        WHERE status = 'PENDING'
+        ORDER BY created_at ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      `;
       return rows.map((r) => ({
         id: r.id,
-        eventType: r.eventType,
-        schemaVersion: r.schemaVersion,
-        routingKey: r.routingKey,
+        eventType: r.event_type,
+        schemaVersion: r.schema_version,
+        routingKey: r.routing_key,
         payload: r.payload,
       }));
     },

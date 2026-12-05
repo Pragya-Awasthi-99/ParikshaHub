@@ -9,7 +9,7 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<{ status: 
 export async function runScenario1(ctx: ScenarioContext): Promise<ScenarioResult> {
   const startedAt = Date.now();
   const checks: ScenarioResult['checks'] = [];
-  const suffix = Math.floor(ctx.rand() * 1_000_000_000).toString(36);
+  const suffix = `${Date.now().toString(36)}-${Math.floor(ctx.rand() * 1_000_000_000).toString(36)}`;
   const appBase = ctx.endpoints.application;
   const simBase = ctx.endpoints.simulators;
   const authHeaders = {

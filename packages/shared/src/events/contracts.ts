@@ -20,6 +20,7 @@ export const EVENT_TYPES = {
   SYSTEM_SMOKE_PING: 'system.smoke.ping',
   APPLICATION_PAID: 'application.payment.confirmed',
   APPLICATION_PHOTO_UPDATED: 'application.photo.updated',
+  ALLOCATION_RUN_REQUESTED: 'examination.allocation.run-requested',
   SEAT_ALLOCATED: 'examination.seat.allocated',
   CENTRE_CANCELLED: 'examination.centre.cancelled',
   ADMIT_CARD_REQUESTED: 'examination.admit-card.requested',
