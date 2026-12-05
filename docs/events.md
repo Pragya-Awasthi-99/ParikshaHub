@@ -1,0 +1,47 @@
+# ParikshaHub — Event & Queue Catalogue
+
+## 1. Delivery Guarantees & Envelope Format
+
+RabbitMQ provides **at-least-once** delivery; ParikshaHub achieves **effectively-once business state** by combining:
+1. **Transactional Outbox** (`outbox_events` table committed atomically with domain state).
+2. **Idempotent Consumers** (`processed_events(event_id, consumer_name)` primary key checked inside the consumer DB transaction).
+3. **Domain Uniqueness Constraints** in PostgreSQL.
+
+Every message uses the versioned envelope:
+
+```json
+{
+  "eventId": "uuid-v4",
+  "eventType": "domain.entity.action",
+  "schemaVersion": 1,
+  "correlationId": "uuid-or-trace-id",
+  "causationId": "optional-parent-event-id",
+  "occurredAt": "2026-12-06T10:00:00.000Z",
+  "producer": "service-name",
+  "aggregateId": "entity-id",
+  "payload": {}
+}
+```
+
+## 2. Exchanges, Queues & Retry/DLQ Rules
+
+- **Primary Exchange**: `parikshahub.events` (`topic`, durable)
+- **Dead-Letter Exchange**: `parikshahub.dlx` (`topic`, durable)
+- Every queue `q.<domain>` binds a matching `q.<domain>.dlq` via `x-dead-letter-exchange: parikshahub.dlx` and `x-dead-letter-routing-key: q.<domain>`.
+- Consumers enforce backpressure via `channel.prefetch(WORKER_PREFETCH)` and route malformed or exhausted messages (`nack(msg, false, false)`) to the DLQ without blocking healthy messages behind them.
+
+## 3. Queue Topology
+
+| Queue | Routing Keys | Priority Support | Consumer Worker |
+|---|---|---|---|
+| `q.exam.allocation` | `application.payment.confirmed`, `examination.centre.cancelled` | Standard | `examination-worker` |
+| `q.exam.admit-card` | `examination.admit-card.requested`, `application.photo.updated` | `x-max-priority: 10` | `examination-worker` |
+| `q.eval.sheet-ingestion` | `evaluation.sheet.ingested`, `examination.attendance.recorded` | Standard | `evaluation-worker` |
+| `q.eval.scoring` | `evaluation.answer-key.revised` | Standard | `evaluation-worker` |
+| `q.result.projection` | `evaluation.scoring.completed`, `evaluation.answer-key.revised` | Standard | `result-service` |
+| `q.notify.dispatch` | `examination.admit-card.issued`, `result.published`, `result.revised` | Standard | `notification-worker` |
+| `q.notify.department` | `result.published`, `result.revised` | Standard | `notification-worker` |
+
+## 4. Department Webhook Verification
+
+Department notifications are signed with `HMAC-SHA256` using a shared secret in the `X-ParikshaHub-Signature` header (`hex` digest of the JSON request body) so departments verify authenticity and reject forged payloads.

@@ -1,0 +1,370 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERPASS:-postgres_admin_dev_only}
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pariksha}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-pariksha_dev}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-parikshahub_dev_cookie}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbit_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD-SHELL", "su-exec rabbitmq rabbitmq-diagnostics -q check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  s3:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - s3_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9000 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  application-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/application-service
+        SERVICE_PKG: "@parikshahub/application-service"
+    command: ["sh", "-c", "pnpm exec prisma migrate deploy && node dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4001
+      APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql://app_user:app_pass_dev@postgres:5432/app_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  examination-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/examination-service
+        SERVICE_PKG: "@parikshahub/examination-service"
+    command: ["sh", "-c", "pnpm exec prisma migrate deploy && node dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4002
+      EXAM_DATABASE_URL: ${EXAM_DATABASE_URL:-postgresql://exam_user:exam_pass_dev@postgres:5432/exam_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      S3_BUCKET_ADMIT_CARDS: ${S3_BUCKET_ADMIT_CARDS:-parikshahub-admit-cards}
+    ports:
+      - "4002:4002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  examination-worker:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/examination-service
+        SERVICE_PKG: "@parikshahub/examination-service"
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      EXAM_DATABASE_URL: ${EXAM_DATABASE_URL:-postgresql://exam_user:exam_pass_dev@postgres:5432/exam_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      S3_BUCKET_ADMIT_CARDS: ${S3_BUCKET_ADMIT_CARDS:-parikshahub-admit-cards}
+      WORKER_PREFETCH: 10
+    depends_on:
+      examination-service:
+        condition: service_healthy
+
+  evaluation-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/evaluation-service
+        SERVICE_PKG: "@parikshahub/evaluation-service"
+    command: ["sh", "-c", "pnpm exec prisma migrate deploy && node dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4003
+      EVAL_DATABASE_URL: ${EVAL_DATABASE_URL:-postgresql://eval_user:eval_pass_dev@postgres:5432/eval_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      S3_BUCKET_SHEETS: ${S3_BUCKET_SHEETS:-parikshahub-sheets}
+    ports:
+      - "4003:4003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4003/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  evaluation-worker:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/evaluation-service
+        SERVICE_PKG: "@parikshahub/evaluation-service"
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      EVAL_DATABASE_URL: ${EVAL_DATABASE_URL:-postgresql://eval_user:eval_pass_dev@postgres:5432/eval_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      S3_BUCKET_SHEETS: ${S3_BUCKET_SHEETS:-parikshahub-sheets}
+      WORKER_PREFETCH: 10
+    depends_on:
+      evaluation-service:
+        condition: service_healthy
+
+  result-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/result-service
+        SERVICE_PKG: "@parikshahub/result-service"
+    command: ["sh", "-c", "pnpm exec prisma migrate deploy && node dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4004
+      RESULT_DATABASE_URL: ${RESULT_DATABASE_URL:-postgresql://result_user:result_pass_dev@postgres:5432/result_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    ports:
+      - "4004:4004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4004/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/notification-service
+        SERVICE_PKG: "@parikshahub/notification-service"
+    command: ["sh", "-c", "pnpm exec prisma migrate deploy && node dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4005
+      NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    ports:
+      - "4005:4005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4005/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/notification-service
+        SERVICE_PKG: "@parikshahub/notification-service"
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      WORKER_PREFETCH: 20
+      SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}
+    depends_on:
+      notification-service:
+        condition: service_healthy
+
+  simulators:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args:
+        SERVICE_DIR: services/simulators
+        SERVICE_PKG: "@parikshahub/simulators"
+    command: ["node", "dist/index.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      PORT: 4010
+      DEPARTMENT_WEBHOOK_SECRET: ${DEPARTMENT_WEBHOOK_SECRET:-dept-hmac-dev-secret-change-me}
+      SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}
+    ports:
+      - "4010:4010"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4010/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    depends_on:
+      application-service:
+        condition: service_healthy
+      examination-service:
+        condition: service_healthy
+      evaluation-service:
+        condition: service_healthy
+      result-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+      simulators:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pg_data:
+  rabbit_data:
+  redis_data:
+  s3_data:

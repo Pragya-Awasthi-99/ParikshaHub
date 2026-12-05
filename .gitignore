@@ -1,0 +1,12 @@
+/docs/engineering-guide/
+/docs/PROJECT_STATUS.md
+/AGENTS.md
+/take-home_assessment_____software_engineer__full_stack_.pdf
+
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+coverage/
+*.log

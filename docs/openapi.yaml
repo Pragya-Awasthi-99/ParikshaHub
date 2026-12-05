@@ -1,0 +1,78 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub API
+  version: 0.1.0
+  description: >
+    Government recruitment examination platform APIs (Foundation baseline).
+    Expanded with full domain endpoints in Phases 2-4.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose Gateway
+paths:
+  /health:
+    get:
+      summary: Liveness probe (available on every service)
+      responses:
+        "200":
+          description: Service process is alive
+  /ready:
+    get:
+      summary: Readiness probe checking DB, RabbitMQ, Redis, and S3 dependencies
+      responses:
+        "200":
+          description: All required dependencies are reachable
+        "503":
+          description: One or more dependencies failed readiness checks
+  /api/v1/applications/info:
+    get:
+      summary: Application service foundation metadata
+      responses:
+        "200":
+          description: Service info
+  /api/v1/examination/info:
+    get:
+      summary: Examination service foundation metadata
+      responses:
+        "200":
+          description: Service info
+  /api/v1/evaluation/info:
+    get:
+      summary: Evaluation service foundation metadata
+      responses:
+        "200":
+          description: Service info
+  /api/v1/results/info:
+    get:
+      summary: Result service foundation metadata
+      responses:
+        "200":
+          description: Service info
+  /api/v1/notifications/info:
+    get:
+      summary: Notification service foundation metadata
+      responses:
+        "200":
+          description: Service info
+  /simulators/department/webhook:
+    post:
+      summary: Recruiting department signed selection notification webhook
+      parameters:
+        - in: header
+          name: X-ParikshaHub-Signature
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA256 hex digest of the JSON payload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Signature verified and notification recorded
+        "401":
+          description: Invalid signature
+        "503":
+          description: Simulated department endpoint downtime

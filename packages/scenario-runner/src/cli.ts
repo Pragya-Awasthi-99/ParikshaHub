@@ -1,0 +1,53 @@
+import { createSeededPrng, type ScenarioContext, type ScenarioFn } from './runner';
+import { runSmokeScenario } from './scenarios/smoke';
+
+const REGISTRY: Record<string, ScenarioFn> = {
+  smoke: runSmokeScenario,
+};
+
+function parseArgs(argv: string[]) {
+  let scenario = 'smoke';
+  let seed = 42;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--scenario' && argv[i + 1]) {
+      scenario = argv[i + 1]!;
+      i += 1;
+    } else if (arg === '--seed' && argv[i + 1]) {
+      seed = Number(argv[i + 1]) || 42;
+      i += 1;
+    }
+  }
+  return { scenario, seed };
+}
+
+async function main() {
+  const { scenario, seed } = parseArgs(process.argv.slice(2));
+  const fn = REGISTRY[scenario];
+  if (!fn) {
+    console.error(`Unknown scenario "${scenario}". Available: ${Object.keys(REGISTRY).join(', ')}`);
+    process.exit(2);
+  }
+
+  const ctx: ScenarioContext = {
+    seed,
+    rand: createSeededPrng(seed),
+    correlationId: `scenario-${scenario}-seed-${seed}`,
+    testControlToken:
+      process.env.TEST_CONTROL_TOKEN ?? 'parikshahub-local-test-token-change-me',
+    endpoints: {
+      application: process.env.APPLICATION_URL ?? 'http://localhost:4001',
+      examination: process.env.EXAMINATION_URL ?? 'http://localhost:4002',
+      evaluation: process.env.EVALUATION_URL ?? 'http://localhost:4003',
+      result: process.env.RESULT_URL ?? 'http://localhost:4004',
+      notification: process.env.NOTIFICATION_URL ?? 'http://localhost:4005',
+      simulators: process.env.SIMULATORS_URL ?? 'http://localhost:4010',
+    },
+  };
+
+  const result = await fn(ctx);
+  console.log(JSON.stringify(result, null, 2));
+  process.exit(result.passed ? 0 : 1);
+}
+
+void main();
