@@ -53,9 +53,8 @@ flowchart LR
 
 ## 4. Scenario Status Matrix
 
-*(Foundation phase: business scenarios 1–18 are scheduled for Phases 2–4; foundation `smoke` scenario is active.)*
-
 | Scenario | Status | Notes |
 |---|---|---|
-| `smoke` (Foundation) | Implemented | Verifies readiness, DB isolation, Redis clock sync, and gated fault controls |
-| 1–18 (Assessment Scenarios) | Planned | Prioritized in Phases 2–4 (P1: 1, 2, 4, 7, 10) |
+| `smoke` (Foundation) | Implemented & Verified | Verifies readiness, DB isolation, Redis clock sync, and gated fault controls |
+| 1 (Payment reliability) | Implemented & Verified | ₹500 fee / `SC`/`ST`/`PWD` waiver, idempotency, `PENDING_GATEWAY` timeout hold, 1hr virtual-clock delayed callback dedup, conflict reconciliation, Outbox (`tests/integration/scenario1.test.ts`, `--scenario 1 --seed 42`) |
+| 2–18 (Remaining Scenarios) | Planned | Prioritized in Phases 2–4 (Next: Scenario 2 deterministic seat allocation) |

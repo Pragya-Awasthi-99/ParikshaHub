@@ -42,6 +42,30 @@ Every message uses the versioned envelope:
 | `q.notify.dispatch` | `examination.admit-card.issued`, `result.published`, `result.revised` | Standard | `notification-worker` |
 | `q.notify.department` | `result.published`, `result.revised` | Standard | `notification-worker` |
 
-## 4. Department Webhook Verification
+## 4. Published Event Schemas
+
+### `application.payment.confirmed` (`schemaVersion: 1`)
+- **Producer**: `application-service` (committed atomically into `outbox_events` with `Application.status = 'CONFIRMED'`, claimed via `SELECT ... FOR UPDATE SKIP LOCKED`, and published by `OutboxRelay`).
+- **Consumer**: `examination-worker` (`q.exam.allocation`, deduplicated via `processed_events(event_id, consumer_name)`).
+- **Payload**:
+```json
+{
+  "applicationId": "uuid",
+  "applicationNumber": "PH2026-XXXXXXXX",
+  "candidateId": "uuid",
+  "paymentMode": "GATEWAY | WAIVER",
+  "amountPaidInr": 500,
+  "paymentIntentId": "uuid (optional for WAIVER)",
+  "merchantTxnRef": "TXN-... (optional for WAIVER)",
+  "gatewayTxnId": "GW-... (optional)",
+  "districtPrefs": ["D01", "D02", "D03"],
+  "requiresGroundFloor": false,
+  "requiresScribe": false,
+  "submittedAt": "2026-12-06T09:00:00.000Z",
+  "confirmedAt": "2026-12-06T09:00:00.000Z"
+}
+```
+
+## 5. Department Webhook Verification
 
 Department notifications are signed with `HMAC-SHA256` using a shared secret in the `X-ParikshaHub-Signature` header (`hex` digest of the JSON request body) so departments verify authenticity and reject forged payloads.

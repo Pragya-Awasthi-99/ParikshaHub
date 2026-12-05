@@ -7,6 +7,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api/v1/applications': 'http://localhost:4001',
+      '/api/v1/candidates': 'http://localhost:4001',
+      '/api/v1/payments': 'http://localhost:4001',
       '/api/v1/examination': 'http://localhost:4002',
       '/api/v1/evaluation': 'http://localhost:4003',
       '/api/v1/results': 'http://localhost:4004',

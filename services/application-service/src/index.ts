@@ -10,6 +10,8 @@ import {
 import { buildApplicationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
+import { HttpPaymentGatewayClient } from './gateway';
+import { ApplicationPaymentService } from './payment-service';
 
 async function main() {
   const config = loadConfig();
@@ -23,9 +25,22 @@ async function main() {
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
+  const gateway = new HttpPaymentGatewayClient(
+    config.SIMULATORS_URL,
+    config.PAYMENT_GATEWAY_TIMEOUT_MS,
+  );
+  const paymentService = new ApplicationPaymentService(
+    prisma,
+    gateway,
+    clock,
+    logger,
+    config.PUBLIC_BASE_URL,
+  );
+
   const app = buildApplicationApp({
     logger,
     clock,
+    paymentService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

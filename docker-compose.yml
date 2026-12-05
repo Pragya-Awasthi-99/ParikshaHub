@@ -82,6 +82,9 @@ services:
       APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql://app_user:app_pass_dev@postgres:5432/app_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SIMULATORS_URL: ${SIMULATORS_URL:-http://simulators:4010}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://application-service:4001}
+      PAYMENT_GATEWAY_TIMEOUT_MS: ${PAYMENT_GATEWAY_TIMEOUT_MS:-1500}
     ports:
       - "4001:4001"
     depends_on:

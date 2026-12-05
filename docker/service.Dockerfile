@@ -1,13 +1,22 @@
+# syntax=docker/dockerfile:1
 FROM node:22-alpine
 
-RUN apk add --no-cache openssl \
-  && corepack enable \
-  && corepack prepare pnpm@12.26.0 --activate
+RUN apk add --no-cache openssl
+RUN --mount=type=cache,id=npm-cache,target=/root/.npm npm install -g pnpm@12.26.0
+
+ENV npm_config_network_concurrency=4 \
+    npm_config_fetch_retries=5 \
+    npm_config_fetch_retry_maxtimeout=60000
 
 WORKDIR /app
 
-COPY pnpm-workspace.yaml package.json tsconfig.base.json ./
-COPY pnpm-lock.yaml* ./
+# Fetch all tarballs from lockfile first so package.json script edits do not bust downloads,
+# and share the pnpm content-addressable store across all services via BuildKit cache mount.
+COPY pnpm-workspace.yaml pnpm-lock.yaml ./
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm fetch --frozen-lockfile
+
+COPY package.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/scenario-runner/package.json packages/scenario-runner/
 COPY services/application-service/package.json services/application-service/
@@ -18,7 +27,8 @@ COPY services/notification-service/package.json services/notification-service/
 COPY services/simulators/package.json services/simulators/
 COPY apps/web/package.json apps/web/
 
-RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install --no-frozen-lockfile; fi
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --offline --frozen-lockfile
 
 COPY packages/shared packages/shared
 RUN pnpm --filter @parikshahub/shared build

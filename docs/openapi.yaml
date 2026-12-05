@@ -1,10 +1,9 @@
 openapi: 3.1.0
 info:
   title: ParikshaHub API
-  version: 0.1.0
+  version: 0.2.0
   description: >
-    Government recruitment examination platform APIs (Foundation baseline).
-    Expanded with full domain endpoints in Phases 2-4.
+    Government recruitment examination platform APIs (Foundation + Scenario 1 Payment Reliability).
 servers:
   - url: http://localhost:8080
     description: Local Docker Compose Gateway
@@ -23,36 +22,126 @@ paths:
           description: All required dependencies are reachable
         "503":
           description: One or more dependencies failed readiness checks
-  /api/v1/applications/info:
+  /api/v1/candidates:
+    post:
+      summary: Register a candidate profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, phone, fullName, dob, category]
+              properties:
+                email: { type: string, format: email }
+                phone: { type: string }
+                fullName: { type: string }
+                dob: { type: string, format: date }
+                category: { type: string, enum: [GENERAL, OBC, EWS, SC, ST, PWD] }
+                requiresGroundFloor: { type: boolean }
+                requiresScribe: { type: boolean }
+      responses:
+        "201":
+          description: Candidate registered
+        "409":
+          description: Email already registered
+  /api/v1/candidates/{id}:
     get:
-      summary: Application service foundation metadata
+      summary: Retrieve candidate profile and linked application
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Service info
-  /api/v1/examination/info:
+          description: Candidate details
+        "404":
+          description: Candidate not found
+  /api/v1/applications:
+    post:
+      summary: Submit recruitment examination application (₹500 fee or SC/ST/PWD waiver)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidateId, districtPref1, districtPref2, districtPref3]
+              properties:
+                candidateId: { type: string, format: uuid }
+                districtPref1: { type: string }
+                districtPref2: { type: string }
+                districtPref3: { type: string }
+      responses:
+        "201":
+          description: Application created (PAYMENT_PENDING or CONFIRMED if fee waived)
+        "400":
+          description: Invalid or duplicate district preferences
+        "409":
+          description: Candidate already has an application
+  /api/v1/applications/{id}:
     get:
-      summary: Examination service foundation metadata
+      summary: Retrieve application, payment intents, callback logs, and outbox events
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Service info
-  /api/v1/evaluation/info:
-    get:
-      summary: Evaluation service foundation metadata
+          description: Application details
+        "404":
+          description: Application not found
+  /api/v1/applications/{id}/payments:
+    post:
+      summary: Initiate ₹500 fee payment (idempotent; prevents duplicate gateway captures)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 8 }
       responses:
         "200":
-          description: Service info
-  /api/v1/results/info:
-    get:
-      summary: Result service foundation metadata
+          description: Payment captured or idempotent replay returned
+        "202":
+          description: Gateway timed out or pending verification; no duplicate charge issued
+        "409":
+          description: Application fee already captured or under audit
+  /api/v1/payments/callback:
+    post:
+      summary: Payment gateway asynchronous callback webhook (deduplicated & reconciled)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deliveryId, merchantTxnRef, status, amountInr]
+              properties:
+                deliveryId: { type: string }
+                merchantTxnRef: { type: string }
+                gatewayTxnId: { type: string }
+                status: { type: string, enum: [CAPTURED, FAILED] }
+                amountInr: { type: integer }
       responses:
         "200":
-          description: Service info
-  /api/v1/notifications/info:
-    get:
-      summary: Notification service foundation metadata
+          description: Callback applied, deduplicated, or reconciled
+  /api/v1/payments/{intentId}/reconcile:
+    post:
+      summary: Reconcile payment intent against payment gateway status query endpoint
+      parameters:
+        - in: path
+          name: intentId
+          required: true
+          schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Service info
+          description: Reconciled payment intent state
   /simulators/department/webhook:
     post:
       summary: Recruiting department signed selection notification webhook

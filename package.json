@@ -12,6 +12,7 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "test:connectivity": "vitest run tests/integration/connectivity.test.ts",
+    "test:scenario1": "vitest run tests/integration/scenario1.test.ts",
     "typecheck": "pnpm -r typecheck",
     "scenario": "pnpm --filter @parikshahub/scenario-runner start --",
     "up": "docker-compose up -d --build",

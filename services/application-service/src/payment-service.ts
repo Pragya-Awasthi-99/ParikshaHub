@@ -1,0 +1,697 @@
+import { randomUUID } from 'node:crypto';
+import {
+  createEventEnvelope,
+  EVENT_TYPES,
+  EXAM_FEE_INR,
+  type Clock,
+  type Logger,
+  WAIVER_ELIGIBLE_CATEGORIES,
+} from '@parikshahub/shared';
+import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
+import type { PaymentGatewayClient } from './gateway';
+
+export class DomainError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+export interface RegisterCandidateInput {
+  email: string;
+  phone: string;
+  fullName: string;
+  dob: string;
+  category: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+  requiresGroundFloor?: boolean;
+  requiresScribe?: boolean;
+}
+
+export interface SubmitApplicationInput {
+  candidateId: string;
+  districtPref1: string;
+  districtPref2: string;
+  districtPref3: string;
+}
+
+export interface CallbackInput {
+  deliveryId: string;
+  merchantTxnRef: string;
+  gatewayTxnId?: string;
+  status: 'CAPTURED' | 'FAILED';
+  amountInr: number;
+  sentAt?: string;
+}
+
+export function isFeeWaiverEligible(category: string): boolean {
+  return (WAIVER_ELIGIBLE_CATEGORIES as readonly string[]).includes(category);
+}
+
+function buildPaymentConfirmedOutboxData(params: {
+  application: {
+    id: string;
+    applicationNumber: string;
+    candidateId: string;
+    districtPref1: string;
+    districtPref2: string;
+    districtPref3: string;
+    submittedAt: Date;
+  };
+  candidate: {
+    requiresGroundFloor: boolean;
+    requiresScribe: boolean;
+  };
+  paymentMode: 'GATEWAY' | 'WAIVER';
+  amountPaidInr: number;
+  paymentIntentId?: string;
+  merchantTxnRef?: string;
+  gatewayTxnId?: string;
+  confirmedAt: Date;
+  correlationId: string;
+}) {
+  const envelope = createEventEnvelope({
+    eventType: EVENT_TYPES.APPLICATION_PAID,
+    schemaVersion: 1,
+    correlationId: params.correlationId,
+    occurredAt: params.confirmedAt,
+    producer: 'application-service',
+    aggregateId: params.application.id,
+    payload: {
+      applicationId: params.application.id,
+      applicationNumber: params.application.applicationNumber,
+      candidateId: params.application.candidateId,
+      paymentMode: params.paymentMode,
+      amountPaidInr: params.amountPaidInr,
+      paymentIntentId: params.paymentIntentId,
+      merchantTxnRef: params.merchantTxnRef,
+      gatewayTxnId: params.gatewayTxnId,
+      districtPrefs: [
+        params.application.districtPref1,
+        params.application.districtPref2,
+        params.application.districtPref3,
+      ],
+      requiresGroundFloor: params.candidate.requiresGroundFloor,
+      requiresScribe: params.candidate.requiresScribe,
+      submittedAt: params.application.submittedAt.toISOString(),
+      confirmedAt: params.confirmedAt.toISOString(),
+    },
+  });
+
+  return {
+    id: envelope.eventId,
+    aggregateId: params.application.id,
+    eventType: envelope.eventType,
+    schemaVersion: envelope.schemaVersion,
+    routingKey: EVENT_TYPES.APPLICATION_PAID,
+    payload: envelope as unknown as Prisma.InputJsonValue,
+    status: 'PENDING',
+  };
+}
+
+export class ApplicationPaymentService {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly gateway: PaymentGatewayClient,
+    private readonly clock: Clock,
+    private readonly logger: Logger,
+    private readonly callbackBaseUrl: string,
+  ) {}
+
+  async registerCandidate(input: RegisterCandidateInput) {
+    try {
+      const candidate = await this.prisma.candidate.create({
+        data: {
+          email: input.email.toLowerCase().trim(),
+          phone: input.phone.trim(),
+          fullName: input.fullName.trim(),
+          dob: new Date(input.dob),
+          category: input.category,
+          requiresGroundFloor: input.requiresGroundFloor ?? false,
+          requiresScribe: input.requiresScribe ?? false,
+        },
+      });
+      return candidate;
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new DomainError(409, 'Candidate with this email is already registered');
+      }
+      throw err;
+    }
+  }
+
+  async getCandidate(candidateId: string) {
+    const candidate = await this.prisma.candidate.findUnique({
+      where: { id: candidateId },
+      include: { application: true },
+    });
+    if (!candidate) {
+      throw new DomainError(404, 'Candidate not found');
+    }
+    return candidate;
+  }
+
+  async submitApplication(input: SubmitApplicationInput, correlationId: string) {
+    const prefs = [input.districtPref1, input.districtPref2, input.districtPref3];
+    if (new Set(prefs).size !== 3) {
+      throw new DomainError(400, 'District preferences 1, 2, and 3 must be distinct');
+    }
+
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(async (tx) => {
+      const candidate = await tx.candidate.findUnique({
+        where: { id: input.candidateId },
+      });
+      if (!candidate) {
+        throw new DomainError(404, 'Candidate not found');
+      }
+
+      const existing = await tx.application.findUnique({
+        where: { candidateId: input.candidateId },
+      });
+      if (existing) {
+        throw new DomainError(409, 'Candidate already has an application', {
+          applicationId: existing.id,
+        });
+      }
+
+      const waiver = isFeeWaiverEligible(candidate.category);
+      const feeAmountInr = waiver ? 0 : EXAM_FEE_INR;
+      const applicationNumber = `PH2026-${randomUUID().slice(0, 8).toUpperCase()}`;
+
+      const appRecord = await tx.application.create({
+        data: {
+          applicationNumber,
+          candidateId: candidate.id,
+          districtPref1: input.districtPref1,
+          districtPref2: input.districtPref2,
+          districtPref3: input.districtPref3,
+          feeWaiverEligible: waiver,
+          feeAmountInr,
+          status: waiver ? 'CONFIRMED' : 'PAYMENT_PENDING',
+          paymentMode: waiver ? 'WAIVER' : null,
+          submittedAt: now,
+          confirmedAt: waiver ? now : null,
+        },
+      });
+
+      if (waiver) {
+        await tx.outboxEvent.create({
+          data: buildPaymentConfirmedOutboxData({
+            application: appRecord,
+            candidate,
+            paymentMode: 'WAIVER',
+            amountPaidInr: 0,
+            confirmedAt: now,
+            correlationId,
+          }),
+        });
+      }
+
+      return appRecord;
+    });
+  }
+
+  async getApplication(applicationId: string) {
+    const application = await this.prisma.application.findUnique({
+      where: { id: applicationId },
+      include: {
+        candidate: true,
+        paymentIntents: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            callbacks: {
+              orderBy: { receivedAt: 'asc' },
+            },
+          },
+        },
+      },
+    });
+    if (!application) {
+      throw new DomainError(404, 'Application not found');
+    }
+    const outboxEvents = await this.prisma.outboxEvent.findMany({
+      where: { aggregateId: applicationId },
+      orderBy: { createdAt: 'asc' },
+    });
+    return { ...application, outboxEvents };
+  }
+
+  async initiatePayment(
+    applicationId: string,
+    idempotencyKey: string,
+    correlationId: string,
+  ) {
+    if (!idempotencyKey || idempotencyKey.trim().length < 8) {
+      throw new DomainError(400, 'Idempotency-Key header (min 8 chars) is required');
+    }
+    const cleanKey = idempotencyKey.trim();
+
+    // Step 1: Atomically inspect or reserve a single active payment intent under row lock
+    const prep = await this.prisma.$transaction(async (tx) => {
+      const lockedApps = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          fee_waiver_eligible: boolean;
+          fee_amount_inr: number;
+        }>
+      >`
+        SELECT id, status, fee_waiver_eligible, fee_amount_inr
+        FROM applications
+        WHERE id = ${applicationId}::uuid
+        FOR UPDATE
+      `;
+      const appRow = lockedApps[0];
+      if (!appRow) {
+        throw new DomainError(404, 'Application not found');
+      }
+      if (appRow.fee_waiver_eligible || appRow.fee_amount_inr === 0) {
+        throw new DomainError(400, 'Fee is waived for this application; no payment required');
+      }
+
+      // Check idempotency key first
+      const byKey = await tx.paymentIntent.findUnique({
+        where: { idempotencyKey: cleanKey },
+      });
+      if (byKey) {
+        if (byKey.applicationId !== applicationId) {
+          throw new DomainError(409, 'Idempotency-Key is already bound to another application');
+        }
+        return { kind: 'EXISTING' as const, intent: byKey };
+      }
+
+      // Check active, disputed, or already-captured intent for this application
+      const activeIntent = await tx.paymentIntent.findFirst({
+        where: {
+          applicationId,
+          status: { in: ['INITIATED', 'PENDING_GATEWAY', 'CAPTURED', 'DISPUTED'] },
+        },
+      });
+      if (activeIntent) {
+        return { kind: 'ACTIVE_CONFLICT' as const, intent: activeIntent };
+      }
+
+      const merchantTxnRef = `TXN-${randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
+      const created = await tx.paymentIntent.create({
+        data: {
+          applicationId,
+          idempotencyKey: cleanKey,
+          merchantTxnRef,
+          amountInr: appRow.fee_amount_inr,
+          status: 'PENDING_GATEWAY',
+        },
+      });
+      return { kind: 'CREATED' as const, intent: created };
+    });
+
+    if (prep.kind === 'EXISTING') {
+      if (prep.intent.status === 'PENDING_GATEWAY') {
+        const reconciled = await this.reconcilePaymentIntent(prep.intent.id, correlationId);
+        return {
+          statusCode: reconciled.status === 'CAPTURED' ? 200 : 202,
+          deduplicated: true,
+          paymentIntent: reconciled,
+        };
+      }
+      return {
+        statusCode: 200,
+        deduplicated: true,
+        paymentIntent: prep.intent,
+      };
+    }
+
+    if (prep.kind === 'ACTIVE_CONFLICT') {
+      if (prep.intent.status === 'PENDING_GATEWAY') {
+        const reconciled = await this.reconcilePaymentIntent(prep.intent.id, correlationId);
+        return {
+          statusCode: reconciled.status === 'CAPTURED' ? 200 : 202,
+          deduplicated: true,
+          message:
+            'An active payment attempt is already pending verification; duplicate gateway charge blocked',
+          paymentIntent: reconciled,
+        };
+      }
+      throw new DomainError(409, 'Application fee has already been captured or is under audit', {
+        paymentIntent: prep.intent,
+      });
+    }
+
+    // Step 2: Call payment gateway outside DB transaction (intent already persisted as PENDING_GATEWAY)
+    const outcome = await this.gateway.charge({
+      merchantTxnRef: prep.intent.merchantTxnRef,
+      applicationId,
+      amountInr: prep.intent.amountInr,
+      callbackUrl: `${this.callbackBaseUrl}/api/v1/payments/callback`,
+    });
+
+    if (outcome.kind === 'TIMEOUT') {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.paymentIntent.findUniqueOrThrow({
+          where: { id: prep.intent.id },
+        });
+        if (current.status === 'CAPTURED') {
+          return current;
+        }
+        return tx.paymentIntent.update({
+          where: { id: prep.intent.id },
+          data: { lastError: outcome.reason.slice(0, 300) },
+        });
+      });
+      if (updated.status === 'CAPTURED') {
+        return {
+          statusCode: 200,
+          deduplicated: true,
+          paymentIntent: updated,
+        };
+      }
+      this.logger.warn(
+        { paymentIntentId: updated.id, merchantTxnRef: updated.merchantTxnRef, reason: outcome.reason },
+        'Payment gateway timed out; holding intent in PENDING_GATEWAY without re-charging',
+      );
+      return {
+        statusCode: 202,
+        deduplicated: false,
+        message: 'Gateway timed out; status verification pending. Do not issue another charge.',
+        paymentIntent: updated,
+      };
+    }
+
+    const now = await this.clock.now();
+    const finalized = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT id, status FROM payment_intents WHERE id = ${prep.intent.id}::uuid FOR UPDATE
+      `;
+      const current = locked[0];
+      if (!current || current.status === 'CAPTURED') {
+        return tx.paymentIntent.findUniqueOrThrow({ where: { id: prep.intent.id } });
+      }
+
+      if (outcome.status === 'CAPTURED') {
+        return this.markCapturedInTx(tx, {
+          paymentIntentId: prep.intent.id,
+          gatewayTxnId: outcome.gatewayTxnId,
+          now,
+          correlationId,
+          via: 'SYNC_CHARGE',
+        });
+      }
+
+      return tx.paymentIntent.update({
+        where: { id: prep.intent.id },
+        data: {
+          status: 'FAILED',
+          gatewayTxnId: outcome.gatewayTxnId,
+          lastError: 'GATEWAY_DECLINED',
+        },
+      });
+    });
+
+    return {
+      statusCode: finalized.status === 'CAPTURED' ? 200 : 402,
+      deduplicated: false,
+      paymentIntent: finalized,
+    };
+  }
+
+  async processCallback(input: CallbackInput, correlationId: string) {
+    const now = await this.clock.now();
+
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      const existingDelivery = await tx.paymentCallbackLog.findUnique({
+        where: { callbackDeliveryId: input.deliveryId },
+      });
+      if (existingDelivery) {
+        const intent = await tx.paymentIntent.findUniqueOrThrow({
+          where: { id: existingDelivery.paymentIntentId },
+        });
+        return {
+          deduplicated: true,
+          outcome: 'DEDUPLICATED',
+          needsStatusReconciliation: false,
+          paymentIntent: intent,
+        };
+      }
+
+      const lockedIntents = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          amount_inr: number;
+          gateway_query_status: string | null;
+        }>
+      >`
+        SELECT id, status, amount_inr, gateway_query_status
+        FROM payment_intents
+        WHERE merchant_txn_ref = ${input.merchantTxnRef}
+        FOR UPDATE
+      `;
+      const intent = lockedIntents[0];
+      if (!intent) {
+        throw new DomainError(404, `Unknown merchantTxnRef: ${input.merchantTxnRef}`);
+      }
+
+      if (input.amountInr !== intent.amount_inr) {
+        throw new DomainError(400, 'Callback amount does not match expected fee amount');
+      }
+
+      if (intent.status === 'CAPTURED') {
+        await tx.paymentCallbackLog.create({
+          data: {
+            paymentIntentId: intent.id,
+            callbackDeliveryId: input.deliveryId,
+            gatewayTxnId: input.gatewayTxnId,
+            reportedStatus: input.status,
+            outcome: 'DEDUPLICATED',
+            payload: input as unknown as Prisma.InputJsonValue,
+            receivedAt: now,
+          },
+        });
+        const current = await tx.paymentIntent.findUniqueOrThrow({ where: { id: intent.id } });
+        return {
+          deduplicated: true,
+          outcome: 'DEDUPLICATED',
+          needsStatusReconciliation: false,
+          paymentIntent: current,
+        };
+      }
+
+      if (input.status === 'CAPTURED') {
+        const conflictNote =
+          intent.gateway_query_status === 'FAILED'
+            ? 'CONFLICT_STATUS_FAILED_CALLBACK_CAPTURED'
+            : undefined;
+        const captured = await this.markCapturedInTx(tx, {
+          paymentIntentId: intent.id,
+          gatewayTxnId: input.gatewayTxnId,
+          now,
+          correlationId,
+          via: 'CALLBACK',
+          reconciliationNote: conflictNote,
+        });
+        await tx.paymentCallbackLog.create({
+          data: {
+            paymentIntentId: intent.id,
+            callbackDeliveryId: input.deliveryId,
+            gatewayTxnId: input.gatewayTxnId,
+            reportedStatus: input.status,
+            outcome: conflictNote ? 'CONFLICT_RECONCILED' : 'APPLIED',
+            payload: input as unknown as Prisma.InputJsonValue,
+            receivedAt: now,
+          },
+        });
+        return {
+          deduplicated: false,
+          outcome: conflictNote ? 'CONFLICT_RECONCILED' : 'APPLIED',
+          needsStatusReconciliation: false,
+          paymentIntent: captured,
+        };
+      }
+
+      // Callback says FAILED: never accept FAILED blindly; record & reconcile via gateway status query
+      const updated = await tx.paymentIntent.update({
+        where: { id: intent.id },
+        data: {
+          callbackStatus: 'FAILED',
+          gatewayTxnId: input.gatewayTxnId ?? undefined,
+        },
+      });
+      await tx.paymentCallbackLog.create({
+        data: {
+          paymentIntentId: intent.id,
+          callbackDeliveryId: input.deliveryId,
+          gatewayTxnId: input.gatewayTxnId,
+          reportedStatus: input.status,
+          outcome: 'PENDING_STATUS_VERIFICATION',
+          payload: input as unknown as Prisma.InputJsonValue,
+          receivedAt: now,
+        },
+      });
+
+      return {
+        deduplicated: false,
+        outcome: 'PENDING_STATUS_VERIFICATION',
+        needsStatusReconciliation: true,
+        paymentIntent: updated,
+      };
+    });
+
+    if (txResult.needsStatusReconciliation) {
+      const reconciled = await this.reconcilePaymentIntent(
+        txResult.paymentIntent.id,
+        correlationId,
+      );
+      return {
+        deduplicated: false,
+        outcome:
+          reconciled.status === 'CAPTURED' ? 'CONFLICT_RECONCILED' : 'CONFIRMED_FAILED',
+        paymentIntent: reconciled,
+      };
+    }
+
+    return {
+      deduplicated: txResult.deduplicated,
+      outcome: txResult.outcome,
+      paymentIntent: txResult.paymentIntent,
+    };
+  }
+
+  async reconcilePaymentIntent(paymentIntentId: string, correlationId: string) {
+    const existing = await this.prisma.paymentIntent.findUnique({
+      where: { id: paymentIntentId },
+    });
+    if (!existing) {
+      throw new DomainError(404, 'PaymentIntent not found');
+    }
+
+    const gwStatus = await this.gateway.queryStatus(existing.merchantTxnRef);
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; status: string; callback_status: string | null }>
+      >`
+        SELECT id, status, callback_status
+        FROM payment_intents
+        WHERE id = ${paymentIntentId}::uuid
+        FOR UPDATE
+      `;
+      const row = locked[0];
+      if (!row) {
+        throw new DomainError(404, 'PaymentIntent not found');
+      }
+
+      // Disagreement check: if already CAPTURED via callback, but status query says FAILED -> mark DISPUTED note (still prevent second capture!)
+      if (row.status === 'CAPTURED') {
+        if (gwStatus.status === 'FAILED') {
+          return tx.paymentIntent.update({
+            where: { id: paymentIntentId },
+            data: {
+              gatewayQueryStatus: gwStatus.status,
+              reconciliationNote: 'CONFLICT_CALLBACK_CAPTURED_STATUS_FAILED_HELD',
+            },
+          });
+        }
+        return tx.paymentIntent.update({
+          where: { id: paymentIntentId },
+          data: { gatewayQueryStatus: gwStatus.status },
+        });
+      }
+
+      if (gwStatus.status === 'CAPTURED') {
+        const note =
+          row.callback_status === 'FAILED'
+            ? 'CONFLICT_CALLBACK_FAILED_STATUS_CAPTURED_RECONCILED'
+            : 'RECONCILED_CAPTURED_BY_STATUS_QUERY';
+        return this.markCapturedInTx(tx, {
+          paymentIntentId,
+          gatewayTxnId: gwStatus.gatewayTxnId,
+          now,
+          correlationId,
+          via: 'STATUS_QUERY',
+          reconciliationNote: note,
+          gatewayQueryStatus: gwStatus.status,
+        });
+      }
+
+      if (gwStatus.status === 'FAILED' && row.callback_status !== 'CAPTURED') {
+        return tx.paymentIntent.update({
+          where: { id: paymentIntentId },
+          data: {
+            status: 'FAILED',
+            gatewayQueryStatus: gwStatus.status,
+            reconciliationNote: 'CONFIRMED_FAILED_BY_STATUS_QUERY',
+          },
+        });
+      }
+
+      return tx.paymentIntent.update({
+        where: { id: paymentIntentId },
+        data: {
+          gatewayQueryStatus: gwStatus.status,
+          reconciliationNote: 'PENDING_GATEWAY_CONFIRMATION',
+        },
+      });
+    });
+  }
+
+  private async markCapturedInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      paymentIntentId: string;
+      gatewayTxnId?: string;
+      now: Date;
+      correlationId: string;
+      via: 'SYNC_CHARGE' | 'CALLBACK' | 'STATUS_QUERY';
+      reconciliationNote?: string;
+      gatewayQueryStatus?: string;
+    },
+  ) {
+    const intent = await tx.paymentIntent.update({
+      where: { id: params.paymentIntentId },
+      data: {
+        status: 'CAPTURED',
+        gatewayTxnId: params.gatewayTxnId ?? undefined,
+        callbackStatus: params.via === 'CALLBACK' ? 'CAPTURED' : undefined,
+        gatewayQueryStatus: params.gatewayQueryStatus ?? undefined,
+        reconciliationNote: params.reconciliationNote ?? undefined,
+        capturedAt: params.now,
+      },
+    });
+
+    const application = await tx.application.findUniqueOrThrow({
+      where: { id: intent.applicationId },
+      include: { candidate: true },
+    });
+
+    if (application.status !== 'CONFIRMED') {
+      const updatedApp = await tx.application.update({
+        where: { id: application.id },
+        data: {
+          status: 'CONFIRMED',
+          paymentMode: 'GATEWAY',
+          confirmedAt: params.now,
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: buildPaymentConfirmedOutboxData({
+          application: updatedApp,
+          candidate: application.candidate,
+          paymentMode: 'GATEWAY',
+          amountPaidInr: intent.amountInr,
+          paymentIntentId: intent.id,
+          merchantTxnRef: intent.merchantTxnRef,
+          gatewayTxnId: intent.gatewayTxnId ?? undefined,
+          confirmedAt: params.now,
+          correlationId: params.correlationId,
+        }),
+      });
+    }
+
+    return intent;
+  }
+}

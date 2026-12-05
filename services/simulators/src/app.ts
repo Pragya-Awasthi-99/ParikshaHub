@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import {
   attachNotFoundAndErrorHandlers,
   createBaseApp,
@@ -11,8 +11,12 @@ import { z } from 'zod';
 export interface SimulatorFaultConfig {
   payment: {
     timeoutFirstAttempt: boolean;
+    timeoutDelayMs: number;
+    timeoutResponseCode: number;
     duplicateCallbackCount: number;
     disagreeStatusVsCallback: boolean;
+    statusQueryOverride: 'NONE' | 'CAPTURED' | 'FAILED' | 'PENDING';
+    forceFailCharge: boolean;
   };
   sms: {
     rateLimitPerSec: number;
@@ -31,12 +35,34 @@ export interface SimulatorFaultConfig {
   };
 }
 
+export interface GatewayOrderRecord {
+  merchantTxnRef: string;
+  gatewayTxnId: string;
+  applicationId?: string;
+  amountInr: number;
+  status: 'CAPTURED' | 'FAILED' | 'PENDING';
+  captureCount: number;
+  attemptCount: number;
+  callbackUrl?: string;
+  createdAt: string;
+  callbacksSent: Array<{
+    deliveryId: string;
+    reportedStatus: 'CAPTURED' | 'FAILED';
+    sentAt: string;
+    responseStatus: number;
+  }>;
+}
+
 export function createDefaultFaultConfig(smsRateLimitPerSec = 100): SimulatorFaultConfig {
   return {
     payment: {
       timeoutFirstAttempt: false,
+      timeoutDelayMs: 2500,
+      timeoutResponseCode: 504,
       duplicateCallbackCount: 1,
       disagreeStatusVsCallback: false,
+      statusQueryOverride: 'NONE',
+      forceFailCharge: false,
     },
     sms: {
       rateLimitPerSec: smsRateLimitPerSec,
@@ -60,8 +86,12 @@ const faultPatchSchema = z.object({
   payment: z
     .object({
       timeoutFirstAttempt: z.boolean().optional(),
+      timeoutDelayMs: z.number().int().min(0).max(30000).optional(),
+      timeoutResponseCode: z.number().int().min(408).max(599).optional(),
       duplicateCallbackCount: z.number().int().min(1).max(10).optional(),
       disagreeStatusVsCallback: z.boolean().optional(),
+      statusQueryOverride: z.enum(['NONE', 'CAPTURED', 'FAILED', 'PENDING']).optional(),
+      forceFailCharge: z.boolean().optional(),
     })
     .optional(),
   sms: z
@@ -89,6 +119,21 @@ const faultPatchSchema = z.object({
     .optional(),
 });
 
+const chargeRequestSchema = z.object({
+  merchantTxnRef: z.string().min(1),
+  applicationId: z.string().optional(),
+  amountInr: z.number().int().positive(),
+  callbackUrl: z.string().url().optional(),
+});
+
+const triggerCallbackSchema = z.object({
+  merchantTxnRef: z.string().min(1),
+  callbackUrl: z.string().url().optional(),
+  status: z.enum(['CAPTURED', 'FAILED']).optional(),
+  deliveryId: z.string().min(1).optional(),
+  repeatCount: z.number().int().min(1).max(10).optional(),
+});
+
 export interface SimulatorsAppDeps {
   logger: Logger;
   testControls: TestControlConfig;
@@ -98,6 +143,7 @@ export interface SimulatorsAppDeps {
 
 export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
   const faultState = createDefaultFaultConfig(deps.smsRateLimitPerSec);
+  const paymentOrders = new Map<string, GatewayOrderRecord>();
   const departmentInbox: Array<{ receivedAt: string; verified: boolean; payload: unknown }> = [];
 
   const app = createBaseApp({
@@ -137,15 +183,157 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
 
   app.post('/internal/faults/reset', testAuth, (_req, res) => {
     Object.assign(faultState, createDefaultFaultConfig(deps.smsRateLimitPerSec));
+    paymentOrders.clear();
     departmentInbox.length = 0;
     res.json(faultState);
   });
 
-  // Foundation vendor endpoint stubs
-  app.post('/simulators/payment/charge', (_req, res) => {
-    res.status(202).json({ status: 'accepted', mode: 'foundation-stub' });
+  // Payment Gateway Simulator
+  app.post('/simulators/payment/charge', async (req, res) => {
+    const parsed = chargeRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const { merchantTxnRef, applicationId, amountInr, callbackUrl } = parsed.data;
+    let order = paymentOrders.get(merchantTxnRef);
+
+    if (!order) {
+      const status = faultState.payment.forceFailCharge ? 'FAILED' : 'CAPTURED';
+      order = {
+        merchantTxnRef,
+        gatewayTxnId: `GW-${randomUUID().slice(0, 12).toUpperCase()}`,
+        applicationId,
+        amountInr,
+        status,
+        captureCount: status === 'CAPTURED' ? 1 : 0,
+        attemptCount: 1,
+        callbackUrl,
+        createdAt: new Date().toISOString(),
+        callbacksSent: [],
+      };
+      paymentOrders.set(merchantTxnRef, order);
+    } else {
+      order.attemptCount += 1;
+      if (callbackUrl) order.callbackUrl = callbackUrl;
+    }
+
+    if (faultState.payment.timeoutFirstAttempt && order.attemptCount === 1) {
+      if (faultState.payment.timeoutDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, faultState.payment.timeoutDelayMs));
+      }
+      if (!res.headersSent) {
+        res.status(faultState.payment.timeoutResponseCode).json({
+          error: 'Simulated payment gateway timeout',
+          merchantTxnRef,
+        });
+      }
+      return;
+    }
+
+    res.status(200).json({
+      merchantTxnRef: order.merchantTxnRef,
+      gatewayTxnId: order.gatewayTxnId,
+      amountInr: order.amountInr,
+      status: order.status,
+      captureCount: order.captureCount,
+    });
   });
 
+  app.get('/simulators/payment/status/:merchantTxnRef', (req, res) => {
+    const order = paymentOrders.get(req.params.merchantTxnRef);
+    if (!order) {
+      res.status(404).json({
+        merchantTxnRef: req.params.merchantTxnRef,
+        status: 'NOT_FOUND',
+      });
+      return;
+    }
+
+    let reportedStatus: 'CAPTURED' | 'FAILED' | 'PENDING' = order.status;
+    if (faultState.payment.statusQueryOverride !== 'NONE') {
+      reportedStatus = faultState.payment.statusQueryOverride;
+    } else if (faultState.payment.disagreeStatusVsCallback) {
+      reportedStatus = order.status === 'CAPTURED' ? 'FAILED' : 'CAPTURED';
+    }
+
+    res.json({
+      merchantTxnRef: order.merchantTxnRef,
+      gatewayTxnId: order.gatewayTxnId,
+      amountInr: order.amountInr,
+      status: reportedStatus,
+      actualStatus: order.status,
+      captureCount: order.captureCount,
+    });
+  });
+
+  app.post('/simulators/payment/callbacks/send', testAuth, async (req, res) => {
+    const parsed = triggerCallbackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const order = paymentOrders.get(parsed.data.merchantTxnRef);
+    if (!order) {
+      res.status(404).json({ error: 'Unknown merchantTxnRef in gateway ledger' });
+      return;
+    }
+
+    const targetUrl = parsed.data.callbackUrl ?? order.callbackUrl;
+    if (!targetUrl) {
+      res.status(400).json({ error: 'No callbackUrl registered or supplied' });
+      return;
+    }
+
+    const count = parsed.data.repeatCount ?? faultState.payment.duplicateCallbackCount;
+    const reportedStatus =
+      parsed.data.status ?? (order.status === 'FAILED' ? 'FAILED' : 'CAPTURED');
+
+    const deliveries = [];
+    for (let i = 0; i < count; i += 1) {
+      const deliveryId =
+        parsed.data.deliveryId && i === 0 ? parsed.data.deliveryId : `CB-${randomUUID()}`;
+      const body = {
+        deliveryId,
+        merchantTxnRef: order.merchantTxnRef,
+        gatewayTxnId: order.gatewayTxnId,
+        status: reportedStatus,
+        amountInr: order.amountInr,
+        sentAt: new Date().toISOString(),
+      };
+
+      const resp = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const respJson = await resp.json().catch(() => ({}));
+      const record = {
+        deliveryId,
+        reportedStatus,
+        sentAt: body.sentAt,
+        responseStatus: resp.status,
+      };
+      order.callbacksSent.push(record);
+      deliveries.push({ ...record, responseBody: respJson });
+    }
+
+    res.json({ merchantTxnRef: order.merchantTxnRef, deliveries });
+  });
+
+  app.get('/simulators/payment/ledger', testAuth, (req, res) => {
+    const applicationId =
+      typeof req.query.applicationId === 'string' ? req.query.applicationId : undefined;
+    const items = Array.from(paymentOrders.values()).filter(
+      (o) => !applicationId || o.applicationId === applicationId,
+    );
+    const totalCaptures = items.reduce((sum, o) => sum + o.captureCount, 0);
+    res.json({ count: items.length, totalCaptures, items });
+  });
+
+  // Other vendor stubs (expanded in Priority 2/3)
   app.post('/simulators/sms/send', (_req, res) => {
     res.status(202).json({ status: 'queued', mode: 'foundation-stub' });
   });

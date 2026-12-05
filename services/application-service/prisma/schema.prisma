@@ -41,3 +41,79 @@ model ProcessedEvent {
   @@id([eventId, consumerName])
   @@map("processed_events")
 }
+
+model Candidate {
+  id                  String       @id @default(uuid()) @db.Uuid
+  email               String       @unique
+  phone               String
+  fullName            String       @map("full_name")
+  dob                 DateTime     @db.Date
+  category            String
+  requiresGroundFloor Boolean      @default(false) @map("requires_ground_floor")
+  requiresScribe      Boolean      @default(false) @map("requires_scribe")
+  photoKey            String?      @map("photo_key")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+  application         Application?
+
+  @@map("candidates")
+}
+
+model Application {
+  id                String          @id @default(uuid()) @db.Uuid
+  applicationNumber String          @unique @map("application_number")
+  candidateId       String          @unique @db.Uuid @map("candidate_id")
+  districtPref1     String          @map("district_pref_1")
+  districtPref2     String          @map("district_pref_2")
+  districtPref3     String          @map("district_pref_3")
+  feeWaiverEligible Boolean         @default(false) @map("fee_waiver_eligible")
+  feeAmountInr      Int             @map("fee_amount_inr")
+  status            String
+  paymentMode       String?         @map("payment_mode")
+  submittedAt       DateTime        @map("submitted_at")
+  confirmedAt       DateTime?       @map("confirmed_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+  candidate         Candidate       @relation(fields: [candidateId], references: [id])
+  paymentIntents    PaymentIntent[]
+
+  @@map("applications")
+}
+
+model PaymentIntent {
+  id                 String               @id @default(uuid()) @db.Uuid
+  applicationId      String               @db.Uuid @map("application_id")
+  idempotencyKey     String               @unique @map("idempotency_key")
+  merchantTxnRef     String               @unique @map("merchant_txn_ref")
+  amountInr          Int                  @map("amount_inr")
+  status             String
+  gatewayTxnId       String?              @unique @map("gateway_txn_id")
+  callbackStatus     String?              @map("callback_status")
+  gatewayQueryStatus String?              @map("gateway_query_status")
+  reconciliationNote String?              @map("reconciliation_note")
+  lastError          String?              @map("last_error")
+  attemptCount       Int                  @default(1) @map("attempt_count")
+  capturedAt         DateTime?            @map("captured_at")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  application        Application          @relation(fields: [applicationId], references: [id])
+  callbacks          PaymentCallbackLog[]
+
+  @@index([applicationId])
+  @@map("payment_intents")
+}
+
+model PaymentCallbackLog {
+  id                 String        @id @default(uuid()) @db.Uuid
+  paymentIntentId    String        @db.Uuid @map("payment_intent_id")
+  callbackDeliveryId String        @unique @map("callback_delivery_id")
+  gatewayTxnId       String?       @map("gateway_txn_id")
+  reportedStatus     String        @map("reported_status")
+  outcome            String
+  payload            Json
+  receivedAt         DateTime      @map("received_at")
+  paymentIntent      PaymentIntent @relation(fields: [paymentIntentId], references: [id])
+
+  @@index([paymentIntentId])
+  @@map("payment_callback_logs")
+}

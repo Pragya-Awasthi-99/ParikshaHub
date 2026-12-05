@@ -39,9 +39,31 @@ export const PRIORITY_LEVELS = {
   URGENT: 9,
 } as const;
 
+export const EXAM_FEE_INR = 500;
+export const WAIVER_ELIGIBLE_CATEGORIES = ['SC', 'ST', 'PWD'] as const;
+
 export const smokePingPayloadSchema = z.object({
   pingId: z.string().min(1),
   originService: z.string().min(1),
 });
 
+export const applicationPaymentConfirmedPayloadSchema = z.object({
+  applicationId: z.string().uuid(),
+  applicationNumber: z.string().min(1),
+  candidateId: z.string().uuid(),
+  paymentMode: z.enum(['GATEWAY', 'WAIVER']),
+  amountPaidInr: z.number().int().min(0),
+  paymentIntentId: z.string().uuid().optional(),
+  merchantTxnRef: z.string().min(1).optional(),
+  gatewayTxnId: z.string().min(1).optional(),
+  districtPrefs: z.tuple([z.string(), z.string(), z.string()]),
+  requiresGroundFloor: z.boolean(),
+  requiresScribe: z.boolean(),
+  submittedAt: z.string().datetime(),
+  confirmedAt: z.string().datetime(),
+});
+
 export type SmokePingPayload = z.infer<typeof smokePingPayloadSchema>;
+export type ApplicationPaymentConfirmedPayload = z.infer<
+  typeof applicationPaymentConfirmedPayloadSchema
+>;

@@ -1,0 +1,94 @@
+export interface GatewayChargeInput {
+  merchantTxnRef: string;
+  applicationId: string;
+  amountInr: number;
+  callbackUrl: string;
+}
+
+export type GatewayChargeOutcome =
+  | {
+      kind: 'OK';
+      gatewayTxnId: string;
+      status: 'CAPTURED' | 'FAILED';
+    }
+  | {
+      kind: 'TIMEOUT';
+      reason: string;
+    };
+
+export interface GatewayStatusResult {
+  found: boolean;
+  gatewayTxnId?: string;
+  status: 'CAPTURED' | 'FAILED' | 'PENDING' | 'NOT_FOUND';
+}
+
+export interface PaymentGatewayClient {
+  charge(input: GatewayChargeInput): Promise<GatewayChargeOutcome>;
+  queryStatus(merchantTxnRef: string): Promise<GatewayStatusResult>;
+}
+
+export class HttpPaymentGatewayClient implements PaymentGatewayClient {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly timeoutMs: number,
+  ) {}
+
+  async charge(input: GatewayChargeInput): Promise<GatewayChargeOutcome> {
+    try {
+      const response = await fetch(`${this.baseUrl}/simulators/payment/charge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+
+      if (response.status === 504 || response.status === 408) {
+        return { kind: 'TIMEOUT', reason: `HTTP_${response.status}` };
+      }
+
+      if (!response.ok) {
+        return { kind: 'TIMEOUT', reason: `HTTP_${response.status}` };
+      }
+
+      const body = (await response.json()) as {
+        gatewayTxnId: string;
+        status: 'CAPTURED' | 'FAILED';
+      };
+
+      return {
+        kind: 'OK',
+        gatewayTxnId: body.gatewayTxnId,
+        status: body.status,
+      };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return { kind: 'TIMEOUT', reason };
+    }
+  }
+
+  async queryStatus(merchantTxnRef: string): Promise<GatewayStatusResult> {
+    const response = await fetch(
+      `${this.baseUrl}/simulators/payment/status/${encodeURIComponent(merchantTxnRef)}`,
+      { signal: AbortSignal.timeout(this.timeoutMs) },
+    );
+
+    if (response.status === 404) {
+      return { found: false, status: 'NOT_FOUND' };
+    }
+
+    if (!response.ok) {
+      throw new Error(`Gateway status query failed with HTTP ${response.status}`);
+    }
+
+    const body = (await response.json()) as {
+      gatewayTxnId?: string;
+      status: 'CAPTURED' | 'FAILED' | 'PENDING' | 'NOT_FOUND';
+    };
+
+    return {
+      found: body.status !== 'NOT_FOUND',
+      gatewayTxnId: body.gatewayTxnId,
+      status: body.status,
+    };
+  }
+}
