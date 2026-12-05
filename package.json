@@ -15,6 +15,7 @@
     "test:scenario1": "vitest run tests/integration/scenario1.test.ts",
     "test:scenario2": "vitest run tests/integration/scenario2.test.ts",
     "test:scenario4": "vitest run tests/integration/scenario4.test.ts",
+    "test:scenario7": "vitest run tests/integration/scenario7.test.ts",
     "test:scale:s2": "vitest run tests/scale/allocation-900k.test.ts",
     "test:scale:s4": "vitest run tests/scale/admit-cards-900k.test.ts",
     "typecheck": "pnpm -r typecheck",

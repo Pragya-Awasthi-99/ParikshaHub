@@ -10,6 +10,8 @@ async function main() {
     logger,
     departmentWebhookSecret: config.DEPARTMENT_WEBHOOK_SECRET,
     smsRateLimitPerSec: config.SMS_RATE_LIMIT_PER_SEC,
+    evaluationUrl: config.EVALUATION_URL,
+    examinationUrl: config.EXAMINATION_URL,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

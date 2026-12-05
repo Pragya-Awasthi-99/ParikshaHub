@@ -89,6 +89,11 @@ Every message uses the versioned envelope:
 - **Producer**: `examination-worker` (committed in the same transaction as `AdmitCard.status = 'ISSUED'`).
 - **Payload**: `{ "admitCardId": "uuid", "batchRunId": "uuid", "applicationId": "uuid", "candidateId": "uuid", "rollNumber": "PH26-...", "cardVersion": 1, "pdfS3Key": "admit-cards/.../v1.pdf", "issuedAt": "iso8601" }`
 
+### `evaluation.sheet.ingested` (`schemaVersion: 1`)
+- **Producer**: `evaluation-service` (`POST /api/v1/evaluation/batches/:batchId/sheets` or `POST .../commit` when a canonical `AnswerSheet` is stored for the first time; duplicate uploads do not emit a new event).
+- **Consumer**: `evaluation-worker` (`q.eval.sheet-ingestion`), verifying S3 object bytes, SHA-256 checksum, and PNG/JPEG magic bytes before marking `ingestionStatus = 'INGESTED'`.
+- **Payload**: `{ "answerSheetId": "uuid", "batchSessionId": "uuid", "rollNumber": "PH26-...", "s3Bucket": "parikshahub-sheets", "s3Key": "sheets/...png", "imageSha256": "sha256-hex", "centreCode": "S7-...", "shiftCode": "SHIFT_1" }`
+
 ## 5. Department Webhook Verification
 
 Department notifications are signed with `HMAC-SHA256` using a shared secret in the `X-ParikshaHub-Signature` header (`hex` digest of the JSON request body) so departments verify authenticity and reject forged payloads.

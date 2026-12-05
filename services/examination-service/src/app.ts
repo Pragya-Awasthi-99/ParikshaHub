@@ -152,8 +152,9 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
 
     app.post(
       '/api/v1/examination/allocations/run',
-      asyncRoute(async (_req, res) => {
-        const run = await svc.requestAllocationRun(getCorrelationId() ?? 'unknown');
+      asyncRoute(async (req, res) => {
+        const incremental = req.body?.incremental === true;
+        const run = await svc.requestAllocationRun(getCorrelationId() ?? 'unknown', incremental);
         res.status(202).json(run);
       }),
     );
@@ -178,7 +179,21 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       '/api/v1/examination/allocations',
       asyncRoute(async (req, res) => {
         const limit = Number(req.query.limit ?? 100) || 100;
-        const items = await svc.listAllocations(limit);
+        const centreCode = typeof req.query.centreCode === 'string' ? req.query.centreCode : undefined;
+        const items = await svc.listAllocations(limit, centreCode);
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.post(
+      '/api/v1/examination/allocations/resolve-rolls',
+      asyncRoute(async (req, res) => {
+        const parsed = z.object({ rollNumbers: z.array(z.string().min(1)).min(1).max(1000) }).safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const items = await svc.resolveRollNumbers(parsed.data.rollNumbers);
         res.json({ count: items.length, items });
       }),
     );

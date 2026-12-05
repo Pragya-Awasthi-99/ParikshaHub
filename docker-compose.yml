@@ -199,6 +199,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
       S3_BUCKET_SHEETS: ${S3_BUCKET_SHEETS:-parikshahub-sheets}
+      EXAMINATION_URL: ${EXAMINATION_URL:-http://examination-service:4002}
     ports:
       - "4003:4003"
     depends_on:
@@ -236,6 +237,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
       S3_BUCKET_SHEETS: ${S3_BUCKET_SHEETS:-parikshahub-sheets}
+      EXAMINATION_URL: ${EXAMINATION_URL:-http://examination-service:4002}
       WORKER_PREFETCH: 10
     depends_on:
       evaluation-service:
@@ -344,6 +346,8 @@ services:
       PORT: 4010
       DEPARTMENT_WEBHOOK_SECRET: ${DEPARTMENT_WEBHOOK_SECRET:-dept-hmac-dev-secret-change-me}
       SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}
+      EVALUATION_URL: ${EVALUATION_URL:-http://evaluation-service:4003}
+      EXAMINATION_URL: ${EXAMINATION_URL:-http://examination-service:4002}
     ports:
       - "4010:4010"
     healthcheck:

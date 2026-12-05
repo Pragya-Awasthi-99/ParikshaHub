@@ -11,6 +11,7 @@ const envSchema = baseEnvSchema.extend({
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
   S3_BUCKET_SHEETS: z.string().default('parikshahub-sheets'),
+  EXAMINATION_URL: z.string().url().default('http://examination-service:4002'),
   WORKER_PREFETCH: z.coerce.number().int().positive().default(10),
 });
 

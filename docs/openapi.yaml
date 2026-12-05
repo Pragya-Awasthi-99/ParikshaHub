@@ -336,3 +336,99 @@ paths:
           description: Invalid signature
         "503":
           description: Simulated department endpoint downtime
+  /api/v1/examination/allocations/resolve-rolls:
+    post:
+      summary: Resolve active allocated candidate metadata for a list of roll numbers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rollNumbers:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Matching allocated candidates
+  /api/v1/evaluation/batches/init:
+    post:
+      summary: Create or resume a scanning-hub upload batch session by idempotent batchKey
+      responses:
+        "201":
+          description: New UploadBatchSession created
+        "200":
+          description: Existing UploadBatchSession resumed with uploadedRollNumbers
+  /api/v1/evaluation/batches:
+    get:
+      summary: List recent upload batch sessions and ingestion counts
+      responses:
+        "200":
+          description: Batch session statuses
+  /api/v1/evaluation/batches/{batchId}:
+    get:
+      summary: Get single upload batch progress and ingestion counts
+      responses:
+        "200":
+          description: Batch status details
+  /api/v1/evaluation/batches/{batchId}/sheets:
+    post:
+      summary: Upload a whole answer sheet PNG/JPEG with SHA-256 verification and deduplication
+      responses:
+        "201":
+          description: Stored canonical AnswerSheet + outbox event
+        "200":
+          description: Duplicate upload safely deduplicated
+        "400":
+          description: SHA-256 checksum mismatch or invalid image
+        "404":
+          description: Unallocated or unknown roll number
+  /api/v1/evaluation/batches/{batchId}/sheets/{rollNumber}/chunks/{chunkIndex}:
+    put:
+      summary: Stage an individual byte chunk for resumable sheet upload
+      responses:
+        "200":
+          description: Chunk staged idempotently
+  /api/v1/evaluation/batches/{batchId}/sheets/{rollNumber}/commit:
+    post:
+      summary: Assemble staged chunks, verify SHA-256 checksum, and store canonical sheet
+      responses:
+        "201":
+          description: Sheet assembled and stored
+        "409":
+          description: Missing chunks (returns missingChunkIndices) or checksum conflict
+  /api/v1/evaluation/batches/{batchId}/complete:
+    post:
+      summary: Mark batch upload complete after all expected sheets are received
+      responses:
+        "200":
+          description: Batch marked COMPLETED
+        "409":
+          description: Incomplete batch (missing sheets)
+  /api/v1/evaluation/sheets:
+    get:
+      summary: List ingested answer sheets (optionally filtered by centreCode)
+      responses:
+        "200":
+          description: Answer sheet list
+  /api/v1/evaluation/sheets/by-roll/{rollNumber}:
+    get:
+      summary: Fetch answer sheet ingestion status by rollNumber
+      responses:
+        "200":
+          description: Answer sheet metadata
+  /simulators/scanning-hub/upload-batch:
+    post:
+      summary: Simulate scanning hub batch upload with optional network/chunk faults and resume
+      responses:
+        "200":
+          description: Batch completed
+        "503":
+          description: Simulated mid-batch or mid-chunk network drop (INTERRUPTED)
+  /simulators/scanning-hub/runs:
+    get:
+      summary: List recent scanning hub upload attempts and interruption diagnostics
+      responses:
+        "200":
+          description: Scanning hub run history

@@ -5,14 +5,17 @@ import {
   createRedisClient,
   createS3Client,
   ensureS3BucketExists,
+  getS3ObjectBuffer,
   InjectableClock,
   OutboxRelay,
+  putS3Object,
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
 import { buildEvaluationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
+import { HttpRollResolver, SheetIngestionService } from './ingestion-service';
 
 async function main() {
   const config = loadConfig();
@@ -29,12 +32,27 @@ async function main() {
 
   await rabbit.connect();
   await ensureS3BucketExists(s3, config.S3_BUCKET_SHEETS);
+
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
+
+  const ingestionService = new SheetIngestionService(
+    prisma,
+    clock,
+    logger,
+    {
+      putSheet: (key, body, contentType) =>
+        putS3Object(s3, { bucket: config.S3_BUCKET_SHEETS, key, body, contentType }),
+      getSheet: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_SHEETS, key }),
+    },
+    new HttpRollResolver(config.EXAMINATION_URL),
+    config.S3_BUCKET_SHEETS,
+  );
 
   const app = buildEvaluationApp({
     logger,
     clock,
+    ingestionService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

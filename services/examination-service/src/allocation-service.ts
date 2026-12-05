@@ -311,7 +311,7 @@ export class ExaminationAllocationService {
     return { inserted: totalInserted };
   }
 
-  async requestAllocationRun(correlationId: string) {
+  async requestAllocationRun(correlationId: string, incremental = false) {
     const now = await this.clock.now();
 
     return this.prisma.$transaction(async (tx) => {
@@ -330,6 +330,7 @@ export class ExaminationAllocationService {
         aggregateId: run.id,
         payload: {
           allocationRunId: run.id,
+          incremental,
         },
       });
 
@@ -349,7 +350,11 @@ export class ExaminationAllocationService {
     });
   }
 
-  async executeAllocationRun(allocationRunId: string, correlationId: string) {
+  async executeAllocationRun(
+    allocationRunId: string,
+    correlationId: string,
+    incremental = false,
+  ) {
     const startedAt = await this.clock.now();
 
     await this.prisma.allocationRun.update({
@@ -363,27 +368,197 @@ export class ExaminationAllocationService {
           // Serialize allocation runs across worker replicas using PostgreSQL transaction advisory lock
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260201)`;
 
-          const [rawShifts, rawApplicants] = await Promise.all([
-            tx.centreShift.findMany({
-              where: { centre: { active: true } },
-              include: { centre: true },
-            }),
-            tx.eligibleApplicant.findMany({
+          const rawShifts = await tx.centreShift.findMany({
+            where: { centre: { active: true } },
+            include: { centre: true },
+          });
+
+          if (!incremental) {
+            const rawApplicants = await tx.eligibleApplicant.findMany({
               orderBy: [{ submittedAt: 'asc' }, { applicationId: 'asc' }],
-            }),
-          ]);
+            });
 
-          const engineShifts: AllocatorShift[] = rawShifts.map((s) => ({
-            centreShiftId: s.id,
-            centreCode: s.centre.code,
-            districtCode: s.centre.districtCode,
-            shiftCode: s.shiftCode,
-            totalSeats: s.totalSeats,
-            groundFloorSeats: s.groundFloorSeats,
-            scribeSeats: s.scribeSeats,
-          }));
+            const engineShifts: AllocatorShift[] = rawShifts.map((s) => ({
+              centreShiftId: s.id,
+              centreCode: s.centre.code,
+              districtCode: s.centre.districtCode,
+              shiftCode: s.shiftCode,
+              totalSeats: s.totalSeats,
+              groundFloorSeats: s.groundFloorSeats,
+              scribeSeats: s.scribeSeats,
+            }));
 
-          const engineApplicants: AllocatorApplicant[] = rawApplicants.map((a) => ({
+            const engineApplicants: AllocatorApplicant[] = rawApplicants.map((a) => ({
+              applicationId: a.applicationId,
+              applicationNumber: a.applicationNumber,
+              candidateId: a.candidateId,
+              districtPref1: a.districtPref1,
+              districtPref2: a.districtPref2,
+              districtPref3: a.districtPref3,
+              requiresGroundFloor: a.requiresGroundFloor,
+              requiresScribe: a.requiresScribe,
+              submittedAtMs: a.submittedAt.getTime(),
+            }));
+
+            const computed = allocateSeatsDeterministically(engineApplicants, engineShifts);
+
+            // Rebuild seat_allocations & reset shift counters atomically for deterministic idempotent re-runs
+            await tx.$executeRaw`DELETE FROM seat_allocations`;
+            await tx.$executeRaw`
+              UPDATE centre_shifts
+              SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
+            `;
+
+            if (computed.shiftUsage.length > 0) {
+              const sIds = computed.shiftUsage.map((u) => u.centreShiftId);
+              const sTotal = computed.shiftUsage.map((u) => u.allocatedCount);
+              const sGf = computed.shiftUsage.map((u) => u.allocatedGroundFloor);
+              const sScribe = computed.shiftUsage.map((u) => u.allocatedScribe);
+
+              await tx.$executeRaw`
+                UPDATE centre_shifts AS cs
+                SET
+                  allocated_count = u.tot,
+                  allocated_ground_floor = u.gf,
+                  allocated_scribe = u.sc,
+                  updated_at = NOW()
+                FROM unnest(${sIds}::uuid[], ${sTotal}::int[], ${sGf}::int[], ${sScribe}::int[])
+                  AS u(id, tot, gf, sc)
+                WHERE cs.id = u.id
+              `;
+            }
+
+            const chunkSize = 20_000;
+            const completedAt = await this.clock.now();
+            for (let i = 0; i < computed.allocations.length; i += chunkSize) {
+              const chunk = computed.allocations.slice(i, i + chunkSize);
+              const ids = chunk.map(() => randomUUID());
+              const runIds = chunk.map(() => allocationRunId);
+              const appIds = chunk.map((a) => a.applicationId);
+              const candIds = chunk.map((a) => a.candidateId);
+              const shiftIds = chunk.map((a) => a.centreShiftId);
+              const seatNums = chunk.map((a) => a.seatNumber);
+              const prefs = chunk.map((a) => a.matchedPreference);
+              const rolls = chunk.map((a) => a.rollNumber);
+
+              await tx.$executeRaw`
+                INSERT INTO seat_allocations (
+                  id, allocation_run_id, application_id, candidate_id,
+                  centre_shift_id, seat_number, matched_preference, roll_number, status, allocated_at
+                )
+                SELECT
+                  u.id, u.run_id, u.app_id, u.cand_id,
+                  u.shift_id, u.seat_num, u.pref, u.roll, 'ACTIVE', ${completedAt}
+                FROM unnest(
+                  ${ids}::uuid[],
+                  ${runIds}::uuid[],
+                  ${appIds}::uuid[],
+                  ${candIds}::uuid[],
+                  ${shiftIds}::uuid[],
+                  ${seatNums}::int[],
+                  ${prefs}::int[],
+                  ${rolls}::text[]
+                ) AS u(id, run_id, app_id, cand_id, shift_id, seat_num, pref, roll)
+              `;
+            }
+
+            if (computed.allocations.length > 0) {
+              for (let i = 0; i < computed.allocations.length; i += chunkSize) {
+                const appIds = computed.allocations.slice(i, i + chunkSize).map((a) => a.applicationId);
+                await tx.$executeRaw`
+                  UPDATE eligible_applicants
+                  SET eligibility_status = 'ALLOCATED', unallocated_reason = NULL, updated_at = NOW()
+                  WHERE application_id = ANY(${appIds}::uuid[])
+                `;
+              }
+            }
+
+            if (computed.unallocated.length > 0) {
+              for (let i = 0; i < computed.unallocated.length; i += chunkSize) {
+                const slice = computed.unallocated.slice(i, i + chunkSize);
+                const uAppIds = slice.map((u) => u.applicationId);
+                const uReasons = slice.map((u) => u.reason);
+                await tx.$executeRaw`
+                  UPDATE eligible_applicants AS ea
+                  SET eligibility_status = 'UNALLOCATED', unallocated_reason = u.reason, updated_at = NOW()
+                  FROM unnest(${uAppIds}::uuid[], ${uReasons}::text[]) AS u(app_id, reason)
+                  WHERE ea.application_id = u.app_id
+                `;
+              }
+            }
+
+            const updatedRun = await tx.allocationRun.update({
+              where: { id: allocationRunId },
+              data: {
+                status: 'COMPLETED',
+                totalApplicants: rawApplicants.length,
+                allocatedCount: computed.allocations.length,
+                unallocatedCount: computed.unallocated.length,
+                deterministicHash: computed.deterministicHash,
+                durationMs: computed.durationMs,
+                completedAt,
+              },
+            });
+
+            const outEnvelope = createEventEnvelope({
+              eventType: EVENT_TYPES.SEAT_ALLOCATED,
+              schemaVersion: 1,
+              correlationId,
+              occurredAt: completedAt,
+              producer: 'examination-service',
+              aggregateId: allocationRunId,
+              payload: {
+                allocationRunId,
+                totalApplicants: rawApplicants.length,
+                allocatedCount: computed.allocations.length,
+                unallocatedCount: computed.unallocated.length,
+                deterministicHash: computed.deterministicHash,
+              },
+            });
+
+            await tx.outboxEvent.create({
+              data: {
+                id: outEnvelope.eventId,
+                aggregateId: allocationRunId,
+                eventType: outEnvelope.eventType,
+                schemaVersion: outEnvelope.schemaVersion,
+                routingKey: EVENT_TYPES.SEAT_ALLOCATED,
+                payload: outEnvelope as unknown as Prisma.InputJsonValue,
+                status: 'PENDING',
+              },
+            });
+
+            return updatedRun;
+          }
+
+          // Incremental mode: allocate only pending ELIGIBLE applicants into remaining shift seats
+          const pendingApplicants = await tx.eligibleApplicant.findMany({
+            where: { eligibilityStatus: 'ELIGIBLE' },
+            orderBy: [{ submittedAt: 'asc' }, { applicationId: 'asc' }],
+          });
+
+          const shiftOffsets = new Map<
+            string,
+            { baseCount: number; baseGf: number; baseScribe: number }
+          >();
+          const remainingShifts: AllocatorShift[] = rawShifts.map((s) => {
+            shiftOffsets.set(s.id, {
+              baseCount: s.allocatedCount,
+              baseGf: s.allocatedGroundFloor,
+              baseScribe: s.allocatedScribe,
+            });
+            return {
+              centreShiftId: s.id,
+              centreCode: s.centre.code,
+              districtCode: s.centre.districtCode,
+              shiftCode: s.shiftCode,
+              totalSeats: Math.max(0, s.totalSeats - s.allocatedCount),
+              groundFloorSeats: Math.max(0, s.groundFloorSeats - s.allocatedGroundFloor),
+              scribeSeats: Math.max(0, s.scribeSeats - s.allocatedScribe),
+            };
+          });
+
+          const engineApplicants: AllocatorApplicant[] = pendingApplicants.map((a) => ({
             applicationId: a.applicationId,
             applicationNumber: a.applicationNumber,
             candidateId: a.candidateId,
@@ -395,101 +570,60 @@ export class ExaminationAllocationService {
             submittedAtMs: a.submittedAt.getTime(),
           }));
 
-          const computed = allocateSeatsDeterministically(engineApplicants, engineShifts);
-
-          // Rebuild seat_allocations & reset shift counters atomically for deterministic idempotent re-runs
-          await tx.$executeRaw`DELETE FROM seat_allocations`;
-          await tx.$executeRaw`
-            UPDATE centre_shifts
-            SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
-          `;
-
-          // Bulk update centre_shifts counters
-          if (computed.shiftUsage.length > 0) {
-            const sIds = computed.shiftUsage.map((u) => u.centreShiftId);
-            const sTotal = computed.shiftUsage.map((u) => u.allocatedCount);
-            const sGf = computed.shiftUsage.map((u) => u.allocatedGroundFloor);
-            const sScribe = computed.shiftUsage.map((u) => u.allocatedScribe);
-
-            await tx.$executeRaw`
-              UPDATE centre_shifts AS cs
-              SET
-                allocated_count = u.tot,
-                allocated_ground_floor = u.gf,
-                allocated_scribe = u.sc,
-                updated_at = NOW()
-              FROM unnest(${sIds}::uuid[], ${sTotal}::int[], ${sGf}::int[], ${sScribe}::int[])
-                AS u(id, tot, gf, sc)
-              WHERE cs.id = u.id
-            `;
-          }
-
-          // Bulk insert seat_allocations in chunks of 20,000
-          const chunkSize = 20_000;
+          const computed = allocateSeatsDeterministically(engineApplicants, remainingShifts);
           const completedAt = await this.clock.now();
-          for (let i = 0; i < computed.allocations.length; i += chunkSize) {
-            const chunk = computed.allocations.slice(i, i + chunkSize);
-            const ids = chunk.map(() => randomUUID());
-            const runIds = chunk.map(() => allocationRunId);
-            const appIds = chunk.map((a) => a.applicationId);
-            const candIds = chunk.map((a) => a.candidateId);
-            const shiftIds = chunk.map((a) => a.centreShiftId);
-            const seatNums = chunk.map((a) => a.seatNumber);
-            const prefs = chunk.map((a) => a.matchedPreference);
-            const rolls = chunk.map((a) => a.rollNumber);
 
-            await tx.$executeRaw`
-              INSERT INTO seat_allocations (
-                id, allocation_run_id, application_id, candidate_id,
-                centre_shift_id, seat_number, matched_preference, roll_number, status, allocated_at
-              )
-              SELECT
-                u.id, u.run_id, u.app_id, u.cand_id,
-                u.shift_id, u.seat_num, u.pref, u.roll, 'ACTIVE', ${completedAt}
-              FROM unnest(
-                ${ids}::uuid[],
-                ${runIds}::uuid[],
-                ${appIds}::uuid[],
-                ${candIds}::uuid[],
-                ${shiftIds}::uuid[],
-                ${seatNums}::int[],
-                ${prefs}::int[],
-                ${rolls}::text[]
-              ) AS u(id, run_id, app_id, cand_id, shift_id, seat_num, pref, roll)
-            `;
+          for (const usage of computed.shiftUsage) {
+            if (usage.allocatedCount === 0) continue;
+            await tx.centreShift.update({
+              where: { id: usage.centreShiftId },
+              data: {
+                allocatedCount: { increment: usage.allocatedCount },
+                allocatedGroundFloor: { increment: usage.allocatedGroundFloor },
+                allocatedScribe: { increment: usage.allocatedScribe },
+              },
+            });
           }
 
-          // Update eligibility_status on eligible_applicants
-          if (computed.allocations.length > 0) {
-            for (let i = 0; i < computed.allocations.length; i += chunkSize) {
-              const appIds = computed.allocations.slice(i, i + chunkSize).map((a) => a.applicationId);
-              await tx.$executeRaw`
-                UPDATE eligible_applicants
-                SET eligibility_status = 'ALLOCATED', unallocated_reason = NULL, updated_at = NOW()
-                WHERE application_id = ANY(${appIds}::uuid[])
-              `;
-            }
+          const shiftMeta = new Map(rawShifts.map((s) => [s.id, s]));
+          for (const a of computed.allocations) {
+            const base = shiftOffsets.get(a.centreShiftId)!;
+            const meta = shiftMeta.get(a.centreShiftId)!;
+            const realSeatNum = base.baseCount + a.seatNumber;
+            const shiftDigits = meta.shiftCode.replace(/\D/g, '') || '1';
+            const realRoll = `PH26-${meta.centre.code}-S${shiftDigits}-${String(realSeatNum).padStart(4, '0')}`;
+
+            await tx.seatAllocation.create({
+              data: {
+                allocationRunId,
+                applicationId: a.applicationId,
+                candidateId: a.candidateId,
+                centreShiftId: a.centreShiftId,
+                seatNumber: realSeatNum,
+                matchedPreference: a.matchedPreference,
+                rollNumber: realRoll,
+                status: 'ACTIVE',
+                allocatedAt: completedAt,
+              },
+            });
+            await tx.eligibleApplicant.update({
+              where: { applicationId: a.applicationId },
+              data: { eligibilityStatus: 'ALLOCATED', unallocatedReason: null },
+            });
           }
 
-          if (computed.unallocated.length > 0) {
-            for (let i = 0; i < computed.unallocated.length; i += chunkSize) {
-              const slice = computed.unallocated.slice(i, i + chunkSize);
-              const uAppIds = slice.map((u) => u.applicationId);
-              const uReasons = slice.map((u) => u.reason);
-              await tx.$executeRaw`
-                UPDATE eligible_applicants AS ea
-                SET eligibility_status = 'UNALLOCATED', unallocated_reason = u.reason, updated_at = NOW()
-                FROM unnest(${uAppIds}::uuid[], ${uReasons}::text[]) AS u(app_id, reason)
-                WHERE ea.application_id = u.app_id
-              `;
-            }
+          for (const u of computed.unallocated) {
+            await tx.eligibleApplicant.update({
+              where: { applicationId: u.applicationId },
+              data: { eligibilityStatus: 'UNALLOCATED', unallocatedReason: u.reason },
+            });
           }
 
-          const updatedRun = await tx.allocationRun.update({
+          return tx.allocationRun.update({
             where: { id: allocationRunId },
             data: {
               status: 'COMPLETED',
-              totalApplicants: rawApplicants.length,
+              totalApplicants: pendingApplicants.length,
               allocatedCount: computed.allocations.length,
               unallocatedCount: computed.unallocated.length,
               deterministicHash: computed.deterministicHash,
@@ -497,36 +631,6 @@ export class ExaminationAllocationService {
               completedAt,
             },
           });
-
-          const outEnvelope = createEventEnvelope({
-            eventType: EVENT_TYPES.SEAT_ALLOCATED,
-            schemaVersion: 1,
-            correlationId,
-            occurredAt: completedAt,
-            producer: 'examination-service',
-            aggregateId: allocationRunId,
-            payload: {
-              allocationRunId,
-              totalApplicants: rawApplicants.length,
-              allocatedCount: computed.allocations.length,
-              unallocatedCount: computed.unallocated.length,
-              deterministicHash: computed.deterministicHash,
-            },
-          });
-
-          await tx.outboxEvent.create({
-            data: {
-              id: outEnvelope.eventId,
-              aggregateId: allocationRunId,
-              eventType: outEnvelope.eventType,
-              schemaVersion: outEnvelope.schemaVersion,
-              routingKey: EVENT_TYPES.SEAT_ALLOCATED,
-              payload: outEnvelope as unknown as Prisma.InputJsonValue,
-              status: 'PENDING',
-            },
-          });
-
-          return updatedRun;
         },
         { timeout: 120_000 },
       );
@@ -565,8 +669,11 @@ export class ExaminationAllocationService {
     return run;
   }
 
-  async listAllocations(limit = 100) {
+  async listAllocations(limit = 100, centreCode?: string) {
     return this.prisma.seatAllocation.findMany({
+      where: centreCode
+        ? { centreShift: { centre: { code: centreCode } } }
+        : undefined,
       take: Math.min(limit, 500),
       orderBy: { rollNumber: 'asc' },
       include: {
@@ -575,6 +682,26 @@ export class ExaminationAllocationService {
         },
       },
     });
+  }
+
+  async resolveRollNumbers(rollNumbers: string[]) {
+    const rows = await this.prisma.seatAllocation.findMany({
+      where: { rollNumber: { in: rollNumbers } },
+      include: {
+        centreShift: {
+          include: { centre: true },
+        },
+      },
+    });
+    return rows.map((r) => ({
+      rollNumber: r.rollNumber,
+      applicationId: r.applicationId,
+      candidateId: r.candidateId,
+      centreCode: r.centreShift.centre.code,
+      districtCode: r.centreShift.centre.districtCode,
+      shiftCode: r.centreShift.shiftCode,
+      status: r.status,
+    }));
   }
 
   async getAllocationByApplication(applicationId: string) {

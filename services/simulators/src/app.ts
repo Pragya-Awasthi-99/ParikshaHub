@@ -7,6 +7,11 @@ import {
   type TestControlConfig,
 } from '@parikshahub/shared';
 import { z } from 'zod';
+import {
+  computeBatchManifestSha256,
+  generateDeterministicSheetPng,
+  type ScanningHubRunRecord,
+} from './scanning-hub';
 
 export interface SimulatorFaultConfig {
   payment: {
@@ -27,6 +32,8 @@ export interface SimulatorFaultConfig {
   };
   scanningHub: {
     abortUploadAfterChunks: number | null;
+    abortAfterSheets: number | null;
+    simulateChunkDrop: boolean;
     corruptRate: number;
     unreadableRate: number;
   };
@@ -73,6 +80,8 @@ export function createDefaultFaultConfig(smsRateLimitPerSec = 100): SimulatorFau
     },
     scanningHub: {
       abortUploadAfterChunks: null,
+      abortAfterSheets: null,
+      simulateChunkDrop: false,
       corruptRate: 0,
       unreadableRate: 0,
     },
@@ -108,6 +117,8 @@ const faultPatchSchema = z.object({
   scanningHub: z
     .object({
       abortUploadAfterChunks: z.number().int().min(1).nullable().optional(),
+      abortAfterSheets: z.number().int().min(0).nullable().optional(),
+      simulateChunkDrop: z.boolean().optional(),
       corruptRate: z.number().min(0).max(1).optional(),
       unreadableRate: z.number().min(0).max(1).optional(),
     })
@@ -134,17 +145,43 @@ const triggerCallbackSchema = z.object({
   repeatCount: z.number().int().min(1).max(10).optional(),
 });
 
+const scanningHubUploadSchema = z.object({
+  hubCode: z.string().min(2).max(32).default('HUB-SCAN-01'),
+  batchKey: z.string().min(3).max(120).optional(),
+  centreCode: z.string().min(2).max(32),
+  shiftCode: z.string().min(2).max(16).default('SHIFT_1'),
+  rollNumbers: z.array(z.string().min(3)).max(500).optional(),
+  limit: z.number().int().positive().max(500).default(25),
+  seed: z.number().int().default(42),
+  useChunkedTransfer: z.boolean().default(false),
+  chunkSizeBytes: z.number().int().min(128).max(65536).default(512),
+  abortAfterSheets: z.number().int().min(0).nullable().optional(),
+  abortAfterChunks: z.number().int().min(1).nullable().optional(),
+  corruptAtIndex: z.number().int().min(0).nullable().optional(),
+  retryAfterCorruption: z.boolean().default(true),
+  forceResendAll: z.boolean().default(false),
+  completeOnSuccess: z.boolean().default(true),
+});
+
 export interface SimulatorsAppDeps {
   logger: Logger;
   testControls: TestControlConfig;
   departmentWebhookSecret: string;
   smsRateLimitPerSec: number;
+  evaluationUrl?: string;
+  examinationUrl?: string;
 }
 
 export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
   const faultState = createDefaultFaultConfig(deps.smsRateLimitPerSec);
   const paymentOrders = new Map<string, GatewayOrderRecord>();
   const departmentInbox: Array<{ receivedAt: string; verified: boolean; payload: unknown }> = [];
+  const scanningHubRuns: ScanningHubRunRecord[] = [];
+  const evaluationUrl = (deps.evaluationUrl ?? 'http://evaluation-service:4003').replace(/\/$/, '');
+  const examinationUrl = (deps.examinationUrl ?? 'http://examination-service:4002').replace(
+    /\/$/,
+    '',
+  );
 
   const app = createBaseApp({
     serviceName: 'simulators',
@@ -185,6 +222,7 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
     Object.assign(faultState, createDefaultFaultConfig(deps.smsRateLimitPerSec));
     paymentOrders.clear();
     departmentInbox.length = 0;
+    scanningHubRuns.length = 0;
     res.json(faultState);
   });
 
@@ -362,6 +400,346 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
 
   app.get('/simulators/department/inbox', testAuth, (_req, res) => {
     res.json({ count: departmentInbox.length, items: departmentInbox });
+  });
+
+  app.get('/simulators/scanning-hub/runs', (_req, res) => {
+    res.json({
+      count: scanningHubRuns.length,
+      items: [...scanningHubRuns].reverse(),
+    });
+  });
+
+  app.post('/simulators/scanning-hub/upload-batch', async (req, res) => {
+    const parsed = scanningHubUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const input = parsed.data;
+    const startedAt = new Date().toISOString();
+    const runId = `HUBRUN-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const batchKey =
+      input.batchKey ??
+      `${input.hubCode}-${input.centreCode}-${input.shiftCode}-${input.seed}`;
+
+    let rollNumbers = input.rollNumbers ? [...input.rollNumbers] : [];
+    if (rollNumbers.length === 0) {
+      const allocRes = await fetch(
+        `${examinationUrl}/api/v1/examination/allocations?centreCode=${encodeURIComponent(
+          input.centreCode,
+        )}&limit=${input.limit}`,
+        { signal: AbortSignal.timeout(8000) },
+      );
+      if (!allocRes.ok) {
+        res.status(502).json({
+          error: `Failed to fetch allocated roll numbers from examination-service: HTTP ${allocRes.status}`,
+        });
+        return;
+      }
+      const allocJson = (await allocRes.json()) as {
+        items: Array<{
+          rollNumber: string;
+          status: string;
+          centreShift?: { shiftCode: string };
+        }>;
+      };
+      rollNumbers = allocJson.items
+        .filter(
+          (item) =>
+            item.status === 'ALLOCATED' &&
+            (!item.centreShift?.shiftCode || item.centreShift.shiftCode === input.shiftCode),
+        )
+        .map((item) => item.rollNumber);
+    }
+
+    if (rollNumbers.length === 0) {
+      res.status(404).json({
+        error: `No allocated rollNumbers found for centre ${input.centreCode} (${input.shiftCode})`,
+      });
+      return;
+    }
+
+    const sheets = rollNumbers.map((rollNumber, index) => {
+      const generated = generateDeterministicSheetPng({
+        rollNumber,
+        centreCode: input.centreCode,
+        shiftCode: input.shiftCode,
+        sequenceNo: index + 1,
+        seed: input.seed,
+        width: input.useChunkedTransfer ? 96 : 64,
+        height: input.useChunkedTransfer ? 96 : 64,
+      });
+      return {
+        rollNumber,
+        sequenceNo: index + 1,
+        buffer: generated.buffer,
+        sha256: generated.sha256,
+      };
+    });
+
+    const manifestSha256 = computeBatchManifestSha256(sheets);
+    const initRes = await fetch(`${evaluationUrl}/api/v1/evaluation/batches/init`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        hubCode: input.hubCode,
+        batchKey,
+        centreCode: input.centreCode,
+        shiftCode: input.shiftCode,
+        expectedCount: sheets.length,
+        manifestSha256,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const initBody = (await initRes.json()) as {
+      error?: string;
+      session: { id: string };
+      resumed: boolean;
+      duplicateOfBatchId: string | null;
+      uploadedRollNumbers: string[];
+    };
+    if (!initRes.ok) {
+      res.status(initRes.status).json({ error: initBody.error ?? 'Failed initializing batch' });
+      return;
+    }
+
+    const batchId = initBody.session.id;
+    const alreadyUploaded = new Set(initBody.uploadedRollNumbers ?? []);
+    const skippedRollNumbers: string[] = [];
+    const uploadedRollNumbers: string[] = [];
+    const deduplicatedRollNumbers: string[] = [];
+    const corruptionRejectedRollNumbers: string[] = [];
+
+    const effectiveAbortAfterSheets =
+      input.abortAfterSheets !== undefined
+        ? input.abortAfterSheets
+        : faultState.scanningHub.abortAfterSheets;
+    const effectiveAbortAfterChunks =
+      input.abortAfterChunks !== undefined
+        ? input.abortAfterChunks
+        : faultState.scanningHub.simulateChunkDrop
+          ? faultState.scanningHub.abortUploadAfterChunks
+          : null;
+
+    let uploadedInAttempt = 0;
+    for (let idx = 0; idx < sheets.length; idx += 1) {
+      const sheet = sheets[idx]!;
+      if (!input.forceResendAll && alreadyUploaded.has(sheet.rollNumber)) {
+        skippedRollNumbers.push(sheet.rollNumber);
+        continue;
+      }
+
+      if (effectiveAbortAfterSheets !== null && uploadedInAttempt >= effectiveAbortAfterSheets) {
+        const remainingRollNumbers = sheets
+          .slice(idx)
+          .map((s) => s.rollNumber)
+          .filter((r) => input.forceResendAll || !alreadyUploaded.has(r));
+        const run: ScanningHubRunRecord = {
+          runId,
+          hubCode: input.hubCode,
+          batchKey,
+          batchId,
+          centreCode: input.centreCode,
+          shiftCode: input.shiftCode,
+          status: 'INTERRUPTED',
+          interruptedReason: 'SIMULATED_NETWORK_DROP',
+          rollNumbers,
+          uploadedRollNumbers,
+          skippedRollNumbers,
+          deduplicatedRollNumbers,
+          corruptionRejectedRollNumbers,
+          resumed: initBody.resumed,
+          duplicateOfBatchId: initBody.duplicateOfBatchId,
+          startedAt,
+          finishedAt: new Date().toISOString(),
+        };
+        scanningHubRuns.push(run);
+        res.status(503).json({
+          ...run,
+          remainingRollNumbers,
+          uploadedInAttempt,
+        });
+        return;
+      }
+
+      if (input.corruptAtIndex === idx) {
+        const badSha = `${sheet.sha256.slice(0, -1)}${sheet.sha256.endsWith('0') ? '1' : '0'}`;
+        const corruptRes = await fetch(
+          `${evaluationUrl}/api/v1/evaluation/batches/${batchId}/sheets`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              rollNumber: sheet.rollNumber,
+              sequenceNo: sheet.sequenceNo,
+              imageSha256: badSha,
+              imageBase64: sheet.buffer.toString('base64'),
+            }),
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        if (corruptRes.status === 400) {
+          corruptionRejectedRollNumbers.push(sheet.rollNumber);
+        }
+        if (!input.retryAfterCorruption) {
+          continue;
+        }
+      }
+
+      let uploadResBody: { deduplicated?: boolean; outcome?: string } = {};
+      if (input.useChunkedTransfer) {
+        const chunkSize = input.chunkSizeBytes;
+        const totalChunks = Math.max(1, Math.ceil(sheet.buffer.length / chunkSize));
+        for (let c = 0; c < totalChunks; c += 1) {
+          if (effectiveAbortAfterChunks !== null && c >= effectiveAbortAfterChunks) {
+            const run: ScanningHubRunRecord = {
+              runId,
+              hubCode: input.hubCode,
+              batchKey,
+              batchId,
+              centreCode: input.centreCode,
+              shiftCode: input.shiftCode,
+              status: 'INTERRUPTED',
+              interruptedReason: 'SIMULATED_CHUNK_DROP',
+              rollNumbers,
+              uploadedRollNumbers,
+              skippedRollNumbers,
+              deduplicatedRollNumbers,
+              corruptionRejectedRollNumbers,
+              resumed: initBody.resumed,
+              duplicateOfBatchId: initBody.duplicateOfBatchId,
+              startedAt,
+              finishedAt: new Date().toISOString(),
+            };
+            scanningHubRuns.push(run);
+            res.status(503).json({
+              ...run,
+              partialRollNumber: sheet.rollNumber,
+              chunksSent: c,
+              totalChunks,
+            });
+            return;
+          }
+          const slice = sheet.buffer.subarray(c * chunkSize, (c + 1) * chunkSize);
+          const chunkRes = await fetch(
+            `${evaluationUrl}/api/v1/evaluation/batches/${batchId}/sheets/${encodeURIComponent(
+              sheet.rollNumber,
+            )}/chunks/${c}`,
+            {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                totalChunks,
+                chunkBase64: slice.toString('base64'),
+              }),
+              signal: AbortSignal.timeout(8000),
+            },
+          );
+          if (!chunkRes.ok) {
+            const errJson = await chunkRes.json().catch(() => ({}));
+            res.status(chunkRes.status).json({ error: 'Chunk upload failed', details: errJson });
+            return;
+          }
+        }
+        const commitRes = await fetch(
+          `${evaluationUrl}/api/v1/evaluation/batches/${batchId}/sheets/${encodeURIComponent(
+            sheet.rollNumber,
+          )}/commit`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sequenceNo: sheet.sequenceNo,
+              imageSha256: sheet.sha256,
+            }),
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        uploadResBody = (await commitRes.json()) as {
+          deduplicated?: boolean;
+          outcome?: string;
+          error?: string;
+        };
+        if (!commitRes.ok) {
+          res.status(commitRes.status).json(uploadResBody);
+          return;
+        }
+      } else {
+        const uploadRes = await fetch(
+          `${evaluationUrl}/api/v1/evaluation/batches/${batchId}/sheets`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              rollNumber: sheet.rollNumber,
+              sequenceNo: sheet.sequenceNo,
+              imageSha256: sheet.sha256,
+              imageBase64: sheet.buffer.toString('base64'),
+            }),
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        uploadResBody = (await uploadRes.json()) as {
+          deduplicated?: boolean;
+          outcome?: string;
+          error?: string;
+        };
+        if (!uploadRes.ok) {
+          res.status(uploadRes.status).json(uploadResBody);
+          return;
+        }
+      }
+
+      uploadedRollNumbers.push(sheet.rollNumber);
+      if (uploadResBody.deduplicated) {
+        deduplicatedRollNumbers.push(sheet.rollNumber);
+      }
+      uploadedInAttempt += 1;
+    }
+
+    let batchStatus: unknown = null;
+    if (input.completeOnSuccess) {
+      const completeRes = await fetch(
+        `${evaluationUrl}/api/v1/evaluation/batches/${batchId}/complete`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      batchStatus = await completeRes.json();
+      if (!completeRes.ok) {
+        res.status(completeRes.status).json(batchStatus);
+        return;
+      }
+    }
+
+    const run: ScanningHubRunRecord = {
+      runId,
+      hubCode: input.hubCode,
+      batchKey,
+      batchId,
+      centreCode: input.centreCode,
+      shiftCode: input.shiftCode,
+      status: 'COMPLETED',
+      rollNumbers,
+      uploadedRollNumbers,
+      skippedRollNumbers,
+      deduplicatedRollNumbers,
+      corruptionRejectedRollNumbers,
+      resumed: initBody.resumed,
+      duplicateOfBatchId: initBody.duplicateOfBatchId,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+    };
+    scanningHubRuns.push(run);
+    res.status(200).json({
+      ...run,
+      totalSheets: sheets.length,
+      batchStatus,
+    });
   });
 
   attachNotFoundAndErrorHandlers(app, deps.logger);

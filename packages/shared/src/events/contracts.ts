@@ -81,6 +81,17 @@ export const admitCardRequestedPayloadSchema = z.object({
   priority: z.number().int().min(1).max(10).default(1),
 });
 
+export const sheetIngestedPayloadSchema = z.object({
+  answerSheetId: z.string().uuid(),
+  batchSessionId: z.string().uuid(),
+  rollNumber: z.string().min(1),
+  s3Bucket: z.string().min(1),
+  s3Key: z.string().min(1),
+  imageSha256: z.string().min(1),
+  centreCode: z.string().min(1),
+  shiftCode: z.string().min(1),
+});
+
 export type SmokePingPayload = z.infer<typeof smokePingPayloadSchema>;
 export type ApplicationPaymentConfirmedPayload = z.infer<
   typeof applicationPaymentConfirmedPayloadSchema
@@ -89,3 +100,4 @@ export type ApplicationPhotoUpdatedPayload = z.infer<
   typeof applicationPhotoUpdatedPayloadSchema
 >;
 export type AdmitCardRequestedPayload = z.infer<typeof admitCardRequestedPayloadSchema>;
+export type SheetIngestedPayload = z.infer<typeof sheetIngestedPayloadSchema>;

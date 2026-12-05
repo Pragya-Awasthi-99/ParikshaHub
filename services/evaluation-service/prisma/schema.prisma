@@ -41,3 +41,77 @@ model ProcessedEvent {
   @@id([eventId, consumerName])
   @@map("processed_events")
 }
+
+model UploadBatchSession {
+  id                 String              @id @default(uuid()) @db.Uuid
+  hubCode            String              @map("hub_code")
+  batchKey           String              @unique @map("batch_key")
+  centreCode         String              @map("centre_code")
+  shiftCode          String              @map("shift_code")
+  expectedCount      Int                 @map("expected_count")
+  duplicateBatchHits Int                 @default(0) @map("duplicate_batch_hits")
+  status             String
+  manifestSha256     String?             @map("manifest_sha256")
+  completedAt        DateTime?           @map("completed_at")
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+  sheets             AnswerSheet[]
+  records            SheetUploadRecord[]
+
+  @@index([manifestSha256])
+  @@map("upload_batch_sessions")
+}
+
+model AnswerSheet {
+  id                   String             @id @default(uuid()) @db.Uuid
+  batchSessionId       String             @db.Uuid @map("batch_session_id")
+  hubCode              String             @map("hub_code")
+  rollNumber           String             @unique @map("roll_number")
+  applicationId        String?            @db.Uuid @map("application_id")
+  candidateId          String?            @db.Uuid @map("candidate_id")
+  centreCode           String             @map("centre_code")
+  shiftCode            String             @map("shift_code")
+  sequenceNo           Int                @map("sequence_no")
+  imageSha256          String             @map("image_sha256")
+  s3Bucket             String             @map("s3_bucket")
+  s3Key                String             @unique @map("s3_key")
+  byteSize             Int                @map("byte_size")
+  ingestionStatus      String             @map("ingestion_status")
+  omrResponses         Json?              @map("omr_responses")
+  duplicateUploadCount Int                @default(0) @map("duplicate_upload_count")
+  ingestedAt           DateTime?          @map("ingested_at")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+  batchSession         UploadBatchSession @relation(fields: [batchSessionId], references: [id])
+
+  @@index([batchSessionId, ingestionStatus])
+  @@index([centreCode, shiftCode])
+  @@map("answer_sheets")
+}
+
+model SheetUploadRecord {
+  id             String             @id @default(uuid()) @db.Uuid
+  batchSessionId String             @db.Uuid @map("batch_session_id")
+  rollNumber     String             @map("roll_number")
+  sequenceNo     Int                @map("sequence_no")
+  imageSha256    String             @map("image_sha256")
+  outcome        String
+  createdAt      DateTime           @default(now()) @map("created_at")
+  batchSession   UploadBatchSession @relation(fields: [batchSessionId], references: [id])
+
+  @@unique([batchSessionId, rollNumber])
+  @@map("sheet_upload_records")
+}
+
+model SheetChunkStaging {
+  id             String   @id @default(uuid()) @db.Uuid
+  batchSessionId String   @db.Uuid @map("batch_session_id")
+  rollNumber     String   @map("roll_number")
+  chunkIndex     Int      @map("chunk_index")
+  totalChunks    Int      @map("total_chunks")
+  chunkBase64    String   @map("chunk_base64")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([batchSessionId, rollNumber, chunkIndex])
+  @@map("sheet_chunk_staging")
+}

@@ -67,6 +67,33 @@ interface AdmitCardStatusView {
   issuedAt?: string | null;
 }
 
+interface UploadBatchSessionView {
+  id: string;
+  hubCode: string;
+  batchKey: string;
+  centreCode: string;
+  shiftCode: string;
+  expectedCount: number;
+  status: string;
+  effectiveStatus: string;
+  duplicateBatchHits: number;
+  receivedCount: number;
+  storedCount: number;
+  deduplicatedCount: number;
+  ingestedCount: number;
+}
+
+interface AnswerSheetView {
+  id: string;
+  rollNumber: string;
+  centreCode: string;
+  shiftCode: string;
+  s3Key: string;
+  imageSha256: string;
+  ingestionStatus: string;
+  duplicateUploadCount: number;
+}
+
 const PROBES: Array<{ name: string; path: string }> = [
   { name: 'Application Service', path: '/api/v1/applications/info' },
   { name: 'Examination Service', path: '/api/v1/examination/info' },
@@ -127,6 +154,32 @@ export function App() {
   const [batches, setBatches] = useState<AdmitCardBatchView[]>([]);
   const [examMessage, setExamMessage] = useState('');
 
+  // Evaluation & Scenario 7 state
+  const [hubCode, setHubCode] = useState('HUB-SCAN-01');
+  const [batchKey, setBatchKey] = useState(`BATCH-${new Date().toISOString().slice(0, 10)}-01`);
+  const [sheetCentreCode, setSheetCentreCode] = useState('D01-C101');
+  const [sheetShiftCode, setSheetShiftCode] = useState('SHIFT_1');
+  const [abortAfterSheets, setAbortAfterSheets] = useState<string>('');
+  const [useChunkedTransfer, setUseChunkedTransfer] = useState(false);
+  const [evalBatches, setEvalBatches] = useState<UploadBatchSessionView[]>([]);
+  const [ingestedSheets, setIngestedSheets] = useState<AnswerSheetView[]>([]);
+  const [evalMessage, setEvalMessage] = useState('');
+
+  async function refreshEvaluationState() {
+    const [ebRes, shRes] = await Promise.all([
+      fetch('/api/v1/evaluation/batches'),
+      fetch('/api/v1/evaluation/sheets?limit=50'),
+    ]);
+    if (ebRes.ok) {
+      const ebData = (await ebRes.json()) as { items: UploadBatchSessionView[] };
+      setEvalBatches(ebData.items);
+    }
+    if (shRes.ok) {
+      const shData = (await shRes.json()) as { items: AnswerSheetView[] };
+      setIngestedSheets(shData.items);
+    }
+  }
+
   async function refreshExaminationState() {
     const [cRes, rRes, bRes] = await Promise.all([
       fetch('/api/v1/examination/centres'),
@@ -171,6 +224,7 @@ export function App() {
       if (active) setServices(results);
     });
     void refreshExaminationState().catch(() => undefined);
+    void refreshEvaluationState().catch(() => undefined);
     return () => {
       active = false;
     };
@@ -459,6 +513,50 @@ export function App() {
     await refreshExaminationState();
   }
 
+  async function runHubUpload(options: {
+    targetHubCode: string;
+    targetBatchKey: string;
+    abortCount: number | null;
+    label: string;
+  }) {
+    setEvalMessage(`${options.label}...`);
+    const res = await fetch('/simulators/scanning-hub/upload-batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        hubCode: options.targetHubCode,
+        batchKey: options.targetBatchKey,
+        centreCode: sheetCentreCode,
+        shiftCode: sheetShiftCode,
+        useChunkedTransfer,
+        abortAfterSheets: options.abortCount,
+      }),
+    });
+    const data = (await res.json()) as {
+      status?: string;
+      interruptedReason?: string;
+      error?: string;
+      uploadedRollNumbers?: string[];
+      skippedRollNumbers?: string[];
+      deduplicatedRollNumbers?: string[];
+      remainingRollNumbers?: string[];
+      duplicateOfBatchId?: string | null;
+    };
+    if (res.status === 503 && data.status === 'INTERRUPTED') {
+      setEvalMessage(
+        `Upload INTERRUPTED (${data.interruptedReason}): uploaded ${data.uploadedRollNumbers?.length ?? 0} sheets, ${data.remainingRollNumbers?.length ?? 0} remaining. Click Resume Interrupted Batch with the same batchKey.`,
+      );
+    } else if (!res.ok) {
+      setEvalMessage(data.error ?? `Hub upload returned HTTP ${res.status}`);
+    } else {
+      setEvalMessage(
+        `Upload COMPLETED (${options.targetBatchKey}): uploaded=${data.uploadedRollNumbers?.length ?? 0}, skipped=${data.skippedRollNumbers?.length ?? 0}, deduplicated=${data.deduplicatedRollNumbers?.length ?? 0}${data.duplicateOfBatchId ? `, duplicateOf=${data.duplicateOfBatchId.slice(0, 8)}` : ''}.`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 400));
+    await refreshEvaluationState();
+  }
+
   const canPayFee =
     currentApp !== null &&
     !currentApp.feeWaiverEligible &&
@@ -616,6 +714,103 @@ export function App() {
           {batches.map((b) => (
             <li key={b.id}>
               {b.status} — {b.issuedCount}/{b.totalCards} issued ({b.pendingCount} pending)
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
+        <h2>Scanning Hub &amp; Resumable Answer Sheet Ingestion (Scenario 7)</h2>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.5rem' }}>
+          <input value={hubCode} onChange={(e) => setHubCode(e.target.value)} placeholder="Hub Code (HUB-SCAN-01)" />
+          <input value={batchKey} onChange={(e) => setBatchKey(e.target.value)} placeholder="Batch Key" />
+          <input value={sheetCentreCode} onChange={(e) => setSheetCentreCode(e.target.value)} placeholder="Centre Code" />
+          <input value={sheetShiftCode} onChange={(e) => setSheetShiftCode(e.target.value)} placeholder="Shift Code" />
+          <input
+            value={abortAfterSheets}
+            onChange={(e) => setAbortAfterSheets(e.target.value)}
+            placeholder="Interrupt after N sheets (optional)"
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={useChunkedTransfer}
+              onChange={(e) => setUseChunkedTransfer(e.target.checked)}
+            />{' '}
+            Byte-Chunked Upload
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() =>
+              void runHubUpload({
+                targetHubCode: hubCode,
+                targetBatchKey: batchKey,
+                abortCount: abortAfterSheets.trim() === '' ? null : Number(abortAfterSheets),
+                label: 'Uploading batch from scanning hub',
+              })
+            }
+          >
+            Upload / Interrupt Batch
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void runHubUpload({
+                targetHubCode: hubCode,
+                targetBatchKey: batchKey,
+                abortCount: null,
+                label: 'Resuming interrupted batch',
+              })
+            }
+          >
+            Resume Interrupted Batch
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void runHubUpload({
+                targetHubCode: `${hubCode}-DUP`,
+                targetBatchKey: `${batchKey}-DUP-${Date.now().toString().slice(-4)}`,
+                abortCount: null,
+                label: 'Submitting duplicate batch',
+              })
+            }
+          >
+            Submit Duplicate Batch
+          </button>
+          <button type="button" onClick={() => void refreshEvaluationState()}>
+            Refresh Ingestion Status
+          </button>
+        </div>
+
+        {evalMessage && (
+          <p style={{ marginTop: '0.75rem', padding: '0.5rem', background: '#f8fafc', borderRadius: 4 }}>
+            {evalMessage}
+          </p>
+        )}
+
+        <h3>Upload Batch Sessions ({evalBatches.length})</h3>
+        <ul>
+          {evalBatches.map((b) => (
+            <li key={b.id}>
+              <code>{b.batchKey}</code> ({b.hubCode} / {b.centreCode}) —{' '}
+              <strong>{b.effectiveStatus}</strong> | received {b.receivedCount}/{b.expectedCount}, stored{' '}
+              {b.storedCount}, deduped {b.deduplicatedCount}, ingested {b.ingestedCount}, dupBatchHits{' '}
+              {b.duplicateBatchHits}
+            </li>
+          ))}
+        </ul>
+
+        <h3>Ingested Answer Sheets ({ingestedSheets.length})</h3>
+        <ul>
+          {ingestedSheets.slice(0, 20).map((s) => (
+            <li key={s.id}>
+              Roll <strong>{s.rollNumber}</strong> ({s.centreCode}/{s.shiftCode}) —{' '}
+              <strong>{s.ingestionStatus}</strong> | dedupeHits: {s.duplicateUploadCount} | sha256:{' '}
+              <code>{s.imageSha256.slice(0, 12)}</code> | <code>{s.s3Key}</code>
             </li>
           ))}
         </ul>
