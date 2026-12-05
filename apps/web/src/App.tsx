@@ -9,6 +9,7 @@ interface ServiceProbe {
 
 interface ApplicationView {
   id: string;
+  candidateId: string;
   applicationNumber: string;
   status: string;
   feeWaiverEligible: boolean;
@@ -18,7 +19,6 @@ interface ApplicationView {
   districtPref2: string;
   districtPref3: string;
   latestPaymentStatus?: string;
-  latestPaymentNote?: string;
 }
 
 interface CentreShiftView {
@@ -50,19 +50,21 @@ interface AllocationRunView {
   durationMs: number | null;
 }
 
-interface SeatAllocationView {
+interface AdmitCardBatchView {
   id: string;
-  applicationId: string;
+  status: string;
+  totalCards: number;
+  issuedCount: number;
+  pendingCount: number;
+}
+
+interface AdmitCardStatusView {
+  id: string;
+  status: string;
   rollNumber: string;
-  seatNumber: number;
-  matchedPreference: number;
-  centreShift: {
-    shiftCode: string;
-    centre: {
-      code: string;
-      districtCode: string;
-    };
-  };
+  cardVersion: number;
+  qrToken: string;
+  issuedAt?: string | null;
 }
 
 const PROBES: Array<{ name: string; path: string }> = [
@@ -97,7 +99,7 @@ export function App() {
     PROBES.map((p) => ({ ...p, status: 'loading' })),
   );
 
-  // Scenario 1 state
+  // Candidate & Scenario 1 state
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [category, setCategory] = useState<'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD'>('GENERAL');
@@ -106,11 +108,14 @@ export function App() {
   const [pref1, setPref1] = useState('D01');
   const [pref2, setPref2] = useState('D02');
   const [pref3, setPref3] = useState('D03');
+  const [photoBase64, setPhotoBase64] = useState<string>('');
   const [currentApp, setCurrentApp] = useState<ApplicationView | null>(null);
   const [appMessage, setAppMessage] = useState('');
   const [appSeatResult, setAppSeatResult] = useState<string>('');
+  const [admitCard, setAdmitCard] = useState<AdmitCardStatusView | null>(null);
+  const [qrVerifyMessage, setQrVerifyMessage] = useState<string>('');
 
-  // Scenario 2 state
+  // Examination, Scenario 2 & Scenario 4 state
   const [centreCode, setCentreCode] = useState('D01-C101');
   const [centreName, setCentreName] = useState('Saptagiri Government College');
   const [centreDistrict, setCentreDistrict] = useState('D01');
@@ -119,14 +124,14 @@ export function App() {
   const [shiftScribeSeats, setShiftScribeSeats] = useState(10);
   const [centres, setCentres] = useState<ExamCentreView[]>([]);
   const [runs, setRuns] = useState<AllocationRunView[]>([]);
-  const [allocations, setAllocations] = useState<SeatAllocationView[]>([]);
+  const [batches, setBatches] = useState<AdmitCardBatchView[]>([]);
   const [examMessage, setExamMessage] = useState('');
 
   async function refreshExaminationState() {
-    const [cRes, rRes, aRes] = await Promise.all([
+    const [cRes, rRes, bRes] = await Promise.all([
       fetch('/api/v1/examination/centres'),
       fetch('/api/v1/examination/allocations/runs'),
-      fetch('/api/v1/examination/allocations?limit=50'),
+      fetch('/api/v1/examination/admit-cards/batches'),
     ]);
     if (cRes.ok) {
       const cData = (await cRes.json()) as { items: ExamCentreView[] };
@@ -136,9 +141,9 @@ export function App() {
       const rData = (await rRes.json()) as { items: AllocationRunView[] };
       setRuns(rData.items);
     }
-    if (aRes.ok) {
-      const aData = (await aRes.json()) as { items: SeatAllocationView[] };
-      setAllocations(aData.items);
+    if (bRes.ok) {
+      const bData = (await bRes.json()) as { items: AdmitCardBatchView[] };
+      setBatches(bData.items);
     }
   }
 
@@ -175,20 +180,32 @@ export function App() {
     const res = await fetch(`/api/v1/applications/${appId}`);
     if (!res.ok) return;
     const data = (await res.json()) as ApplicationView & {
-      paymentIntents?: Array<{ status: string; reconciliationNote?: string }>;
+      paymentIntents?: Array<{ status: string }>;
     };
-    const latest = data.paymentIntents?.[0];
     setCurrentApp({
       ...data,
-      latestPaymentStatus: latest?.status,
-      latestPaymentNote: latest?.reconciliationNote,
+      latestPaymentStatus: data.paymentIntents?.[0]?.status,
     });
+  }
+
+  function handlePhotoFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPhotoBase64(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   }
 
   async function handleRegisterAndApply(e: React.FormEvent) {
     e.preventDefault();
-    setAppMessage('Submitting candidate registration and application...');
+    setAppMessage('Submitting candidate registration, photo, and application...');
     setAppSeatResult('');
+    setAdmitCard(null);
+    setQrVerifyMessage('');
     try {
       const candRes = await fetch('/api/v1/candidates', {
         method: 'POST',
@@ -207,6 +224,19 @@ export function App() {
       if (!candRes.ok || !cand.id) {
         setAppMessage(`Could not register candidate: ${cand.error ?? 'Unknown error'}`);
         return;
+      }
+
+      if (photoBase64) {
+        const photoRes = await fetch(`/api/v1/candidates/${cand.id}/photo`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ imageBase64: photoBase64 }),
+        });
+        if (!photoRes.ok) {
+          const pErr = (await photoRes.json()) as { error?: string };
+          setAppMessage(`Candidate created, but photo upload failed: ${pErr.error ?? 'Invalid file'}`);
+          return;
+        }
       }
 
       const appRes = await fetch('/api/v1/applications', {
@@ -243,44 +273,90 @@ export function App() {
         'idempotency-key': `web-${currentApp.id}`,
       },
     });
-    const data = (await res.json()) as {
-      message?: string;
-      error?: string;
-      paymentIntent?: { status: string };
-    };
+    const data = (await res.json()) as { message?: string; error?: string };
     await refreshApplication(currentApp.id);
     if (res.status === 200) {
       setAppMessage('₹500 fee captured successfully. Application is now confirmed.');
     } else if (res.status === 202) {
-      setAppMessage(
-        data.message ?? 'Gateway response pending; status verification in progress.',
-      );
+      setAppMessage(data.message ?? 'Gateway response pending; status verification in progress.');
     } else {
       setAppMessage(data.error ?? `Payment update returned status ${res.status}.`);
     }
   }
 
-  async function handleCheckSeatAllocation() {
+  async function handleCheckSeatAndAdmitCard() {
     if (!currentApp) return;
-    const res = await fetch(`/api/v1/examination/allocations/by-application/${currentApp.id}`);
-    const data = (await res.json()) as {
+    const seatRes = await fetch(`/api/v1/examination/allocations/by-application/${currentApp.id}`);
+    const seatData = (await seatRes.json()) as {
       error?: string;
       applicant?: { eligibilityStatus: string; unallocatedReason?: string | null };
-      allocation?: SeatAllocationView | null;
+      allocation?: {
+        rollNumber: string;
+        seatNumber: number;
+        matchedPreference: number;
+        centreShift: { shiftCode: string; centre: { code: string; districtCode: string } };
+      } | null;
     };
-    if (!res.ok) {
-      setAppSeatResult(data.error ?? 'Allocation record not available yet.');
-      return;
-    }
-    if (data.allocation) {
+    if (!seatRes.ok) {
+      setAppSeatResult(seatData.error ?? 'Allocation record not available yet.');
+    } else if (seatData.allocation) {
       setAppSeatResult(
-        `Allocated: Roll ${data.allocation.rollNumber} | Centre ${data.allocation.centreShift.centre.code} (${data.allocation.centreShift.centre.districtCode}) | ${data.allocation.centreShift.shiftCode} | Seat #${data.allocation.seatNumber} (Pref ${data.allocation.matchedPreference})`,
+        `Allocated: Roll ${seatData.allocation.rollNumber} | Centre ${seatData.allocation.centreShift.centre.code} (${seatData.allocation.centreShift.centre.districtCode}) | ${seatData.allocation.centreShift.shiftCode} | Seat #${seatData.allocation.seatNumber} (Pref ${seatData.allocation.matchedPreference})`,
       );
-    } else if (data.applicant?.eligibilityStatus === 'UNALLOCATED') {
-      setAppSeatResult(`Unallocated (${data.applicant.unallocatedReason ?? 'Capacity full'})`);
+    } else if (seatData.applicant?.eligibilityStatus === 'UNALLOCATED') {
+      setAppSeatResult(`Unallocated (${seatData.applicant.unallocatedReason ?? 'Capacity full'})`);
     } else {
       setAppSeatResult('Eligible for allocation — awaiting next allocation run.');
     }
+
+    const cardRes = await fetch(
+      `/api/v1/examination/admit-cards/by-application/${currentApp.id}`,
+      { headers: { 'x-candidate-id': currentApp.candidateId } },
+    );
+    if (cardRes.ok) {
+      const cardData = (await cardRes.json()) as AdmitCardStatusView;
+      setAdmitCard(cardData);
+    } else {
+      setAdmitCard(null);
+    }
+  }
+
+  async function handleDownloadAdmitCard() {
+    if (!currentApp || !admitCard) return;
+    const res = await fetch(
+      `/api/v1/examination/admit-cards/${currentApp.id}/download`,
+      { headers: { 'x-candidate-id': currentApp.candidateId } },
+    );
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      setAppMessage(err.error ?? `Admit card status: HTTP ${res.status}`);
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${admitCard.rollNumber}-v${admitCard.cardVersion}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleVerifyQr() {
+    if (!admitCard) return;
+    const res = await fetch(`/api/v1/examination/admit-cards/verify/${admitCard.qrToken}`);
+    const data = (await res.json()) as {
+      valid: boolean;
+      status: string;
+      cardVersion?: number;
+      rollNumber?: string;
+      centreCode?: string;
+      shiftCode?: string;
+    };
+    setQrVerifyMessage(
+      data.valid
+        ? `QR Valid: ${data.rollNumber} | Centre ${data.centreCode} | ${data.shiftCode} | Version v${data.cardVersion} (Zero PII exposed)`
+        : `QR Invalid (${data.status})`,
+    );
   }
 
   async function handleCreateCentre(e: React.FormEvent) {
@@ -328,18 +404,53 @@ export function App() {
       setExamMessage(`Could not start allocation run: ${run.error ?? 'Unknown error'}`);
       return;
     }
-    setExamMessage(`Allocation run ${run.id} queued; waiting for worker...`);
     for (let i = 0; i < 15; i += 1) {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 350));
       const poll = await fetch(`/api/v1/examination/allocations/runs/${run.id}`);
       if (poll.ok) {
         const latest = (await poll.json()) as AllocationRunView;
         if (latest.status === 'COMPLETED' || latest.status === 'FAILED') {
           setExamMessage(
             latest.status === 'COMPLETED'
-              ? `Allocation completed: ${latest.allocatedCount} allocated, ${latest.unallocatedCount} unallocated (hash ${latest.deterministicHash?.slice(0, 12)}...).`
+              ? `Allocation completed: ${latest.allocatedCount} allocated, ${latest.unallocatedCount} unallocated.`
               : `Allocation run failed.`,
           );
+          await refreshExaminationState();
+          return;
+        }
+      }
+    }
+    await refreshExaminationState();
+  }
+
+  async function handleGenerateAdmitCards() {
+    setExamMessage('Queuing bulk admit card PDF generation...');
+    const res = await fetch('/api/v1/examination/admit-cards/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = (await res.json()) as {
+      batchRun?: { id: string } | null;
+      queuedCount: number;
+      message?: string;
+    };
+    if (data.queuedCount === 0) {
+      setExamMessage(data.message ?? 'No pending admit cards to generate.');
+      await refreshExaminationState();
+      return;
+    }
+    const batchId = data.batchRun?.id;
+    if (!batchId) return;
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      const poll = await fetch(`/api/v1/examination/admit-cards/batches/${batchId}`);
+      if (poll.ok) {
+        const batch = (await poll.json()) as AdmitCardBatchView;
+        setExamMessage(
+          `Admit card batch: ${batch.issuedCount}/${batch.totalCards} issued (${batch.pendingCount} pending)...`,
+        );
+        if (batch.status === 'COMPLETED') {
           await refreshExaminationState();
           return;
         }
@@ -356,7 +467,7 @@ export function App() {
   return (
     <main style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 960, margin: '2rem auto', padding: '0 1rem' }}>
       <h1>ParikshaHub Platform</h1>
-      <p>Saptagiri State Recruitment Board — Service Health, Fee Portal &amp; Seat Allocation</p>
+      <p>Saptagiri State Recruitment Board — Service Health, Candidate Portal &amp; Examination Operations</p>
 
       <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '1rem' }}>
         <thead>
@@ -380,7 +491,7 @@ export function App() {
       </table>
 
       <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
-        <h2>Candidate Registration, Preferences &amp; Fee Payment</h2>
+        <h2>Candidate Registration, Photo, Preferences &amp; Admit Card</h2>
         <form onSubmit={handleRegisterAndApply} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <input type="text" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
           <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
@@ -392,6 +503,9 @@ export function App() {
             <option value="ST">ST (Waived ₹0)</option>
             <option value="PWD">PWD (Waived ₹0)</option>
           </select>
+          <label>
+            Photo (PNG/JPG): <input type="file" accept="image/png,image/jpeg" onChange={handlePhotoFileChange} />
+          </label>
           <label>
             Pref 1:{' '}
             <select value={pref1} onChange={(e) => setPref1(e.target.value)}>
@@ -426,26 +540,42 @@ export function App() {
             <div><strong>Application:</strong> {currentApp.applicationNumber}</div>
             <div><strong>Status:</strong> {formatApplicationStatus(currentApp)}</div>
             <div><strong>Preferences:</strong> {currentApp.districtPref1}, {currentApp.districtPref2}, {currentApp.districtPref3}</div>
-            <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem' }}>
+            <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {canPayFee && (
                 <button type="button" onClick={() => void handlePayFee()}>
                   Pay ₹500 Fee
                 </button>
               )}
               {currentApp.status === 'CONFIRMED' && (
-                <button type="button" onClick={() => void handleCheckSeatAllocation()}>
-                  Check Seat Allocation
+                <button type="button" onClick={() => void handleCheckSeatAndAdmitCard()}>
+                  Check Seat &amp; Admit Card Status
                 </button>
+              )}
+              {admitCard && admitCard.status === 'ISSUED' && (
+                <>
+                  <button type="button" onClick={() => void handleDownloadAdmitCard()}>
+                    Download Admit Card PDF (v{admitCard.cardVersion})
+                  </button>
+                  <button type="button" onClick={() => void handleVerifyQr()}>
+                    Verify QR Publicly
+                  </button>
+                </>
               )}
             </div>
             {appSeatResult && <div style={{ marginTop: '0.5rem' }}><strong>Seat:</strong> {appSeatResult}</div>}
+            {admitCard && (
+              <div style={{ marginTop: '0.5rem' }}>
+                <strong>Admit Card:</strong> {admitCard.status} (Roll: {admitCard.rollNumber}, v{admitCard.cardVersion})
+              </div>
+            )}
+            {qrVerifyMessage && <div style={{ marginTop: '0.5rem' }}><strong>QR Check:</strong> {qrVerifyMessage}</div>}
           </div>
         )}
         {appMessage && <p style={{ marginTop: '0.75rem' }}>{appMessage}</p>}
       </section>
 
       <section style={{ marginTop: '2rem', padding: '1rem', border: '1px solid #cbd5e1', borderRadius: 6 }}>
-        <h2>Examination Centres &amp; Deterministic Seat Allocation (Scenario 2)</h2>
+        <h2>Examination Centres, Allocation &amp; Bulk Admit Cards</h2>
         <form onSubmit={handleCreateCentre} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <input type="text" placeholder="Centre Code" value={centreCode} onChange={(e) => setCentreCode(e.target.value)} required />
           <input type="text" placeholder="Centre Name" value={centreName} onChange={(e) => setCentreName(e.target.value)} required />
@@ -456,7 +586,8 @@ export function App() {
           <label>GF: <input type="number" min={0} max={1200} value={shiftGfSeats} onChange={(e) => setShiftGfSeats(Number(e.target.value))} style={{ width: 60 }} /></label>
           <label>Scribe: <input type="number" min={0} max={1200} value={shiftScribeSeats} onChange={(e) => setShiftScribeSeats(Number(e.target.value))} style={{ width: 60 }} /></label>
           <button type="submit">Add Centre</button>
-          <button type="button" onClick={() => void handleRunAllocation()}>Run Background Allocation</button>
+          <button type="button" onClick={() => void handleRunAllocation()}>Run Allocation</button>
+          <button type="button" onClick={() => void handleGenerateAdmitCards()}>Generate Admit Cards</button>
           <button type="button" onClick={() => void refreshExaminationState()}>Refresh</button>
         </form>
         {examMessage && <p style={{ marginTop: '0.75rem' }}>{examMessage}</p>}
@@ -480,35 +611,14 @@ export function App() {
           ))}
         </ul>
 
-        {allocations.length > 0 && (
-          <>
-            <h3>Allocated Seats (showing {allocations.length})</h3>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', borderBottom: '1px solid #cbd5e1' }}>
-                  <th>Roll Number</th>
-                  <th>Centre</th>
-                  <th>District</th>
-                  <th>Shift</th>
-                  <th>Seat</th>
-                  <th>Pref</th>
-                </tr>
-              </thead>
-              <tbody>
-                {allocations.map((a) => (
-                  <tr key={a.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                    <td><code>{a.rollNumber}</code></td>
-                    <td>{a.centreShift.centre.code}</td>
-                    <td>{a.centreShift.centre.districtCode}</td>
-                    <td>{a.centreShift.shiftCode}</td>
-                    <td>{a.seatNumber}</td>
-                    <td>{a.matchedPreference}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </>
-        )}
+        <h3>Admit Card Generation Batches</h3>
+        <ul>
+          {batches.map((b) => (
+            <li key={b.id}>
+              {b.status} — {b.issuedCount}/{b.totalCards} issued ({b.pendingCount} pending)
+            </li>
+          ))}
+        </ul>
       </section>
     </main>
   );

@@ -21,13 +21,14 @@ export function createPrismaOutboxStore(): OutboxStore {
           event_type: string;
           schema_version: number;
           routing_key: string;
+          priority: number;
           payload: unknown;
         }>
       >`
-        SELECT id, event_type, schema_version, routing_key, payload
+        SELECT id, event_type, schema_version, routing_key, priority, payload
         FROM outbox_events
         WHERE status = 'PENDING'
-        ORDER BY created_at ASC
+        ORDER BY priority DESC, created_at ASC
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED
       `;
@@ -36,6 +37,7 @@ export function createPrismaOutboxStore(): OutboxStore {
         eventType: r.event_type,
         schemaVersion: r.schema_version,
         routingKey: r.routing_key,
+        priority: r.priority,
         payload: r.payload,
       }));
     },

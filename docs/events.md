@@ -75,6 +75,20 @@ Every message uses the versioned envelope:
 - **Producer**: `examination-service` / `examination-worker` upon completing an `AllocationRun`.
 - **Payload**: `{ "allocationRunId": "uuid", "totalApplicants": 3000, "allocatedCount": 3000, "unallocatedCount": 0, "deterministicHash": "sha256-hex" }`
 
+### `application.photo.updated` (`schemaVersion: 1`)
+- **Producer**: `application-service` (`POST /api/v1/candidates/:id/photo`).
+- **Consumer**: `examination-worker` (`q.exam.admit-card`), syncing `photoKey` to `eligible_applicants`.
+- **Payload**: `{ "candidateId": "uuid", "photoKey": "candidates/<id>/<file>.png", "updatedAt": "iso8601" }`
+
+### `examination.admit-card.requested` (`schemaVersion: 1`)
+- **Producer**: `examination-service` (`POST /api/v1/examination/admit-cards/generate`).
+- **Consumer**: `examination-worker` (`q.exam.admit-card`, `x-max-priority: 10`, `prefetch: 5`).
+- **Payload**: `{ "admitCardId": "uuid", "batchRunId": "uuid", "applicationId": "uuid", "cardVersion": 1, "priority": 1 }`
+
+### `examination.admit-card.issued` (`schemaVersion: 1`)
+- **Producer**: `examination-worker` (committed in the same transaction as `AdmitCard.status = 'ISSUED'`).
+- **Payload**: `{ "admitCardId": "uuid", "batchRunId": "uuid", "applicationId": "uuid", "candidateId": "uuid", "rollNumber": "PH26-...", "cardVersion": 1, "pdfS3Key": "admit-cards/.../v1.pdf", "issuedAt": "iso8601" }`
+
 ## 5. Department Webhook Verification
 
 Department notifications are signed with `HMAC-SHA256` using a shared secret in the `X-ParikshaHub-Signature` header (`hex` digest of the JSON request body) so departments verify authenticity and reject forged payloads.

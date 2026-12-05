@@ -58,6 +58,44 @@ paths:
           description: Candidate details
         "404":
           description: Candidate not found
+  /api/v1/candidates/{id}/photo:
+    post:
+      summary: Upload candidate PNG/JPEG photo to S3-compatible storage
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [imageBase64]
+              properties:
+                imageBase64: { type: string }
+      responses:
+        "200":
+          description: Photo uploaded and application.photo.updated emitted
+        "400":
+          description: Invalid image format or size
+    get:
+      summary: Download candidate photo (candidate ownership enforced)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: X-Candidate-Id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: PNG/JPEG image bytes
+        "403":
+          description: Forbidden for other candidates
   /api/v1/applications:
     post:
       summary: Submit recruitment examination application (₹500 fee or SC/ST/PWD waiver)
@@ -203,6 +241,78 @@ paths:
       responses:
         "200":
           description: Applicant status and seat allocation (if allocated)
+  /api/v1/examination/admit-cards/generate:
+    post:
+      summary: Queue bulk admit card PDF generation for active seat allocations
+      responses:
+        "202":
+          description: Admit card generation batch queued
+  /api/v1/examination/admit-cards/batches:
+    get:
+      summary: List recent admit card generation batches and live progress
+      responses:
+        "200":
+          description: Batch list
+  /api/v1/examination/admit-cards/batches/{batchId}:
+    get:
+      summary: Get admit card batch generation progress (issued, pending, status)
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Batch progress
+  /api/v1/examination/admit-cards/by-application/{applicationId}:
+    get:
+      summary: Get candidate admit card status (candidate ownership enforced)
+      parameters:
+        - in: path
+          name: applicationId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: X-Candidate-Id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Admit card status
+        "403":
+          description: Forbidden for other candidates
+  /api/v1/examination/admit-cards/{applicationId}/download:
+    get:
+      summary: Download issued admit card PDF from S3 (candidate ownership enforced)
+      parameters:
+        - in: path
+          name: applicationId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: X-Candidate-Id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Admit card PDF stream
+        "202":
+          description: Generation still in progress
+        "403":
+          description: Forbidden for other candidates
+  /api/v1/examination/admit-cards/verify/{qrToken}:
+    get:
+      summary: Public non-PII QR verification for admit card validity
+      parameters:
+        - in: path
+          name: qrToken
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Valid issued card (non-PII fields only)
+        "404":
+          description: Unknown, replaced, or withdrawn card
   /simulators/department/webhook:
     post:
       summary: Recruiting department signed selection notification webhook

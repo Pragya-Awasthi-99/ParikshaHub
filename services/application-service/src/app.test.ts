@@ -2,7 +2,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createLogger, InjectableClock } from '@parikshahub/shared';
 import { buildApplicationApp } from './app';
-import { isFeeWaiverEligible } from './payment-service';
+import { detectImageMime, isFeeWaiverEligible } from './payment-service';
 
 describe('application-service foundation and fee rules', () => {
   it('serves /health, /ready and service info', async () => {
@@ -30,5 +30,15 @@ describe('application-service foundation and fee rules', () => {
     expect(isFeeWaiverEligible('GENERAL')).toBe(false);
     expect(isFeeWaiverEligible('OBC')).toBe(false);
     expect(isFeeWaiverEligible('EWS')).toBe(false);
+  });
+
+  it('validates PNG and JPEG magic bytes for photo uploads', () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const txt = Buffer.from('not-an-image');
+
+    expect(detectImageMime(png)).toBe('image/png');
+    expect(detectImageMime(jpg)).toBe('image/jpeg');
+    expect(detectImageMime(txt)).toBeNull();
   });
 });

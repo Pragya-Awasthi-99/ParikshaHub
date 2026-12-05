@@ -206,6 +206,9 @@ export class ExaminationAllocationService {
     await tx.eligibleApplicant.upsert({
       where: { applicationId: payload.applicationId },
       update: {
+        fullName: payload.fullName ?? undefined,
+        dob: payload.dob ?? undefined,
+        photoKey: payload.photoKey ?? undefined,
         districtPref1: payload.districtPrefs[0].trim().toUpperCase(),
         districtPref2: payload.districtPrefs[1].trim().toUpperCase(),
         districtPref3: payload.districtPrefs[2].trim().toUpperCase(),
@@ -218,6 +221,9 @@ export class ExaminationAllocationService {
         applicationId: payload.applicationId,
         applicationNumber: payload.applicationNumber,
         candidateId: payload.candidateId,
+        fullName: payload.fullName ?? null,
+        dob: payload.dob ?? null,
+        photoKey: payload.photoKey ?? null,
         districtPref1: payload.districtPrefs[0].trim().toUpperCase(),
         districtPref2: payload.districtPrefs[1].trim().toUpperCase(),
         districtPref3: payload.districtPrefs[2].trim().toUpperCase(),
@@ -227,6 +233,17 @@ export class ExaminationAllocationService {
         confirmedAt: new Date(payload.confirmedAt),
         eligibilityStatus: 'ELIGIBLE',
       },
+    });
+  }
+
+  async updateCandidatePhotoKey(
+    tx: Prisma.TransactionClient,
+    candidateId: string,
+    photoKey: string,
+  ) {
+    await tx.eligibleApplicant.updateMany({
+      where: { candidateId },
+      data: { photoKey },
     });
   }
 
@@ -585,6 +602,8 @@ export class ExaminationAllocationService {
 
   async resetTestDataForScenario() {
     await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`DELETE FROM admit_cards`;
+      await tx.$executeRaw`DELETE FROM admit_card_batch_runs`;
       await tx.$executeRaw`DELETE FROM seat_allocations`;
       await tx.$executeRaw`DELETE FROM allocation_runs`;
       await tx.$executeRaw`DELETE FROM eligible_applicants`;

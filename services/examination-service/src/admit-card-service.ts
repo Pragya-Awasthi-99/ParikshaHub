@@ -1,0 +1,431 @@
+import { randomUUID } from 'node:crypto';
+import {
+  type Clock,
+  createEventEnvelope,
+  EVENT_TYPES,
+  type Logger,
+  PRIORITY_LEVELS,
+} from '@parikshahub/shared';
+import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
+import { generateAdmitCardPdf } from './admit-card-pdf';
+import { ExamDomainError } from './allocation-service';
+
+export interface AdmitCardObjectStore {
+  putPdf(key: string, body: Buffer): Promise<void>;
+  getPdf(key: string): Promise<Buffer>;
+  getPhoto(key: string): Promise<Buffer>;
+}
+
+export class AdmitCardService {
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly clock: Clock,
+    private readonly logger: Logger,
+    private readonly objectStore: AdmitCardObjectStore,
+    private readonly publicVerifyBaseUrl: string,
+    private readonly processingDelayMs = 0,
+  ) {}
+
+  async startBatchGeneration(correlationId: string, allocationRunId?: string) {
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260401)`;
+
+        const pendingAllocations = await tx.$queryRaw<
+          Array<{
+            application_id: string;
+            candidate_id: string;
+            roll_number: string;
+            max_version: number | null;
+          }>
+        >`
+          SELECT
+            sa.application_id,
+            sa.candidate_id,
+            sa.roll_number,
+            (
+              SELECT MAX(ac_prev.card_version)
+              FROM admit_cards ac_prev
+              WHERE ac_prev.application_id = sa.application_id
+            ) AS max_version
+          FROM seat_allocations sa
+          WHERE sa.status = 'ACTIVE'
+            AND NOT EXISTS (
+              SELECT 1 FROM admit_cards ac_active
+              WHERE ac_active.application_id = sa.application_id
+                AND ac_active.status IN ('PENDING', 'ISSUED')
+            )
+          ORDER BY sa.roll_number ASC
+        `;
+
+        if (pendingAllocations.length === 0) {
+          const latestBatch = await tx.admitCardBatchRun.findFirst({
+            orderBy: { createdAt: 'desc' },
+          });
+          return {
+            batchRun: latestBatch,
+            queuedCount: 0,
+            message: 'All active seat allocations already have pending or issued admit cards.',
+          };
+        }
+
+        const batchRun = await tx.admitCardBatchRun.create({
+          data: {
+            allocationRunId: allocationRunId ?? null,
+            status: 'PROCESSING',
+            totalCards: pendingAllocations.length,
+            startedAt: now,
+          },
+        });
+
+        const cardRows: Prisma.AdmitCardCreateManyInput[] = [];
+        const outboxRows: Prisma.OutboxEventCreateManyInput[] = [];
+
+        for (const alloc of pendingAllocations) {
+          const admitCardId = randomUUID();
+          const cardVersion = (alloc.max_version ?? 0) + 1;
+          const qrToken = randomUUID();
+
+          cardRows.push({
+            id: admitCardId,
+            batchRunId: batchRun.id,
+            applicationId: alloc.application_id,
+            candidateId: alloc.candidate_id,
+            rollNumber: alloc.roll_number,
+            cardVersion,
+            qrToken,
+            status: 'PENDING',
+            priority: PRIORITY_LEVELS.BULK,
+          });
+
+          const envelope = createEventEnvelope({
+            eventType: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+            schemaVersion: 1,
+            correlationId,
+            occurredAt: now,
+            producer: 'examination-service',
+            aggregateId: admitCardId,
+            payload: {
+              admitCardId,
+              batchRunId: batchRun.id,
+              applicationId: alloc.application_id,
+              cardVersion,
+              priority: PRIORITY_LEVELS.BULK,
+            },
+          });
+
+          outboxRows.push({
+            id: envelope.eventId,
+            aggregateId: admitCardId,
+            eventType: envelope.eventType,
+            schemaVersion: envelope.schemaVersion,
+            routingKey: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+            priority: PRIORITY_LEVELS.BULK,
+            payload: envelope as unknown as Prisma.InputJsonValue,
+            status: 'PENDING',
+          });
+        }
+
+        const chunkSize = 5000;
+        for (let i = 0; i < cardRows.length; i += chunkSize) {
+          await tx.admitCard.createMany({ data: cardRows.slice(i, i + chunkSize) });
+          await tx.outboxEvent.createMany({ data: outboxRows.slice(i, i + chunkSize) });
+        }
+
+        return {
+          batchRun,
+          queuedCount: cardRows.length,
+        };
+      },
+      { timeout: 60_000 },
+    );
+  }
+
+  async processAdmitCardJob(params: {
+    admitCardId: string;
+    eventId: string;
+    correlationId: string;
+  }) {
+    const card = await this.prisma.admitCard.findUnique({
+      where: { id: params.admitCardId },
+    });
+    if (!card) {
+      this.logger.warn({ admitCardId: params.admitCardId }, 'AdmitCard record not found; skipping');
+      return { outcome: 'NOT_FOUND' as const };
+    }
+    if (card.status === 'ISSUED' && card.pdfS3Key) {
+      return { outcome: 'ALREADY_ISSUED' as const };
+    }
+    if (card.status !== 'PENDING') {
+      return { outcome: 'OBSOLETE' as const };
+    }
+
+    if (this.processingDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.processingDelayMs));
+    }
+
+    const [allocation, applicant] = await Promise.all([
+      this.prisma.seatAllocation.findUnique({
+        where: { applicationId: card.applicationId },
+        include: {
+          centreShift: {
+            include: { centre: true },
+          },
+        },
+      }),
+      this.prisma.eligibleApplicant.findUnique({
+        where: { applicationId: card.applicationId },
+      }),
+    ]);
+
+    if (!allocation || !applicant) {
+      throw new Error(`Missing allocation or applicant for applicationId ${card.applicationId}`);
+    }
+
+    let photoBuffer: Buffer | null = null;
+    if (applicant.photoKey) {
+      try {
+        photoBuffer = await this.objectStore.getPhoto(applicant.photoKey);
+      } catch (err) {
+        this.logger.warn(
+          { err, photoKey: applicant.photoKey, applicationId: card.applicationId },
+          'Could not fetch candidate photo from S3; continuing with placeholder box',
+        );
+      }
+    }
+
+    const qrVerifyUrl = `${this.publicVerifyBaseUrl}/api/v1/examination/admit-cards/verify/${card.qrToken}`;
+    const { pdfBuffer, sha256 } = await generateAdmitCardPdf({
+      rollNumber: card.rollNumber,
+      applicationNumber: applicant.applicationNumber,
+      fullName: applicant.fullName ?? `Candidate ${applicant.applicationNumber}`,
+      dob: applicant.dob ?? 'N/A',
+      requiresGroundFloor: applicant.requiresGroundFloor,
+      requiresScribe: applicant.requiresScribe,
+      centreCode: allocation.centreShift.centre.code,
+      centreName: allocation.centreShift.centre.name,
+      districtCode: allocation.centreShift.centre.districtCode,
+      shiftCode: allocation.centreShift.shiftCode,
+      startsAtIso: allocation.centreShift.startsAt.toISOString(),
+      seatNumber: allocation.seatNumber,
+      cardVersion: card.cardVersion,
+      qrVerifyUrl,
+      photoBuffer,
+    });
+
+    const pdfS3Key = `admit-cards/${card.applicationId}/v${card.cardVersion}.pdf`;
+    await this.objectStore.putPdf(pdfS3Key, pdfBuffer);
+
+    const now = await this.clock.now();
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; status: string; batch_run_id: string }>
+      >`
+        SELECT id, status, batch_run_id
+        FROM admit_cards
+        WHERE id = ${card.id}::uuid
+        FOR UPDATE
+      `;
+      const row = locked[0];
+      if (!row || row.status !== 'PENDING') {
+        return { outcome: 'ALREADY_ISSUED' as const };
+      }
+
+      await tx.admitCard.update({
+        where: { id: card.id },
+        data: {
+          status: 'ISSUED',
+          pdfS3Key,
+          pdfSha256: sha256,
+          issuedAt: now,
+        },
+      });
+
+      await tx.processedEvent.upsert({
+        where: {
+          eventId_consumerName: {
+            eventId: params.eventId,
+            consumerName: 'examination-admit-card-worker',
+          },
+        },
+        update: {},
+        create: {
+          eventId: params.eventId,
+          consumerName: 'examination-admit-card-worker',
+        },
+      });
+
+      const issuedEnvelope = createEventEnvelope({
+        eventType: EVENT_TYPES.ADMIT_CARD_ISSUED,
+        schemaVersion: 1,
+        correlationId: params.correlationId,
+        occurredAt: now,
+        producer: 'examination-service',
+        aggregateId: card.id,
+        payload: {
+          admitCardId: card.id,
+          batchRunId: card.batchRunId,
+          applicationId: card.applicationId,
+          candidateId: card.candidateId,
+          rollNumber: card.rollNumber,
+          cardVersion: card.cardVersion,
+          pdfS3Key,
+          issuedAt: now.toISOString(),
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          id: issuedEnvelope.eventId,
+          aggregateId: card.id,
+          eventType: issuedEnvelope.eventType,
+          schemaVersion: issuedEnvelope.schemaVersion,
+          routingKey: EVENT_TYPES.ADMIT_CARD_ISSUED,
+          priority: card.priority,
+          payload: issuedEnvelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      const remaining = await tx.admitCard.count({
+        where: { batchRunId: row.batch_run_id, status: 'PENDING' },
+      });
+      if (remaining === 0) {
+        await tx.admitCardBatchRun.update({
+          where: { id: row.batch_run_id },
+          data: { status: 'COMPLETED', completedAt: now },
+        });
+      }
+
+      return { outcome: 'ISSUED' as const, batchRemaining: remaining };
+    });
+
+    return result;
+  }
+
+  async getBatchStatus(batchId: string) {
+    const batch = await this.prisma.admitCardBatchRun.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) {
+      throw new ExamDomainError(404, 'AdmitCardBatchRun not found');
+    }
+
+    const grouped = await this.prisma.admitCard.groupBy({
+      by: ['status'],
+      where: { batchRunId: batchId },
+      _count: { _all: true },
+    });
+
+    const counts: Record<string, number> = {};
+    for (const g of grouped) {
+      counts[g.status] = g._count._all;
+    }
+
+    const issuedCount = counts.ISSUED ?? 0;
+    const pendingCount = counts.PENDING ?? 0;
+    const replacedCount = counts.REPLACED ?? 0;
+    const withdrawnCount = counts.WITHDRAWN ?? 0;
+
+    return {
+      ...batch,
+      issuedCount,
+      pendingCount,
+      replacedCount,
+      withdrawnCount,
+      status: pendingCount === 0 && batch.totalCards > 0 ? 'COMPLETED' : batch.status,
+    };
+  }
+
+  async listBatches() {
+    const batches = await this.prisma.admitCardBatchRun.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+    return Promise.all(batches.map((b) => this.getBatchStatus(b.id)));
+  }
+
+  async getCandidateCardStatus(applicationId: string) {
+    const activeCard = await this.prisma.admitCard.findFirst({
+      where: {
+        applicationId,
+        status: { in: ['PENDING', 'ISSUED'] },
+      },
+      orderBy: { cardVersion: 'desc' },
+    });
+    if (activeCard) {
+      return activeCard;
+    }
+    const latest = await this.prisma.admitCard.findFirst({
+      where: { applicationId },
+      orderBy: { cardVersion: 'desc' },
+    });
+    if (!latest) {
+      throw new ExamDomainError(404, 'No admit card requested for this application yet');
+    }
+    return latest;
+  }
+
+  async getCandidateCardPdf(applicationId: string): Promise<{
+    buffer: Buffer;
+    rollNumber: string;
+    cardVersion: number;
+    sha256: string | null;
+  }> {
+    const card = await this.getCandidateCardStatus(applicationId);
+    if (card.status === 'PENDING') {
+      throw new ExamDomainError(202, 'Admit card generation is currently in progress', {
+        status: card.status,
+        cardVersion: card.cardVersion,
+      });
+    }
+    if (card.status !== 'ISSUED' || !card.pdfS3Key) {
+      throw new ExamDomainError(409, `Admit card is ${card.status}`, {
+        status: card.status,
+      });
+    }
+    const buffer = await this.objectStore.getPdf(card.pdfS3Key);
+    return {
+      buffer,
+      rollNumber: card.rollNumber,
+      cardVersion: card.cardVersion,
+      sha256: card.pdfSha256,
+    };
+  }
+
+  async verifyQrToken(qrToken: string) {
+    const card = await this.prisma.admitCard.findUnique({
+      where: { qrToken },
+    });
+    if (!card) {
+      return {
+        valid: false,
+        status: 'INVALID',
+      };
+    }
+
+    const allocation = await this.prisma.seatAllocation.findUnique({
+      where: { applicationId: card.applicationId },
+      include: {
+        centreShift: {
+          include: { centre: true },
+        },
+      },
+    });
+
+    const isValid = card.status === 'ISSUED' && allocation?.status === 'ACTIVE';
+
+    // Strict Invariant 10: zero PII, zero photo, zero name/DOB/applicationNumber returned
+    return {
+      valid: isValid,
+      status: card.status,
+      cardVersion: card.cardVersion,
+      rollNumber: card.rollNumber,
+      centreCode: allocation?.centreShift.centre.code ?? null,
+      shiftCode: allocation?.centreShift.shiftCode ?? null,
+    };
+  }
+}

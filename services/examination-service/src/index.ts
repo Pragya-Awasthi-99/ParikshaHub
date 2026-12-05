@@ -5,11 +5,14 @@ import {
   createRedisClient,
   createS3Client,
   ensureS3BucketExists,
+  getS3ObjectBuffer,
   InjectableClock,
   OutboxRelay,
+  putS3Object,
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
+import { AdmitCardService } from './admit-card-service';
 import { ExaminationAllocationService } from './allocation-service';
 import { buildExaminationApp } from './app';
 import { loadConfig } from './config';
@@ -30,15 +33,36 @@ async function main() {
 
   await rabbit.connect();
   await ensureS3BucketExists(s3, config.S3_BUCKET_ADMIT_CARDS);
+  await ensureS3BucketExists(s3, config.S3_BUCKET_PHOTOS);
+
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
   const allocationService = new ExaminationAllocationService(prisma, clock, logger);
+  const admitCardService = new AdmitCardService(
+    prisma,
+    clock,
+    logger,
+    {
+      putPdf: (key, body) =>
+        putS3Object(s3, {
+          bucket: config.S3_BUCKET_ADMIT_CARDS,
+          key,
+          body,
+          contentType: 'application/pdf',
+        }),
+      getPdf: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_ADMIT_CARDS, key }),
+      getPhoto: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_PHOTOS, key }),
+    },
+    config.PUBLIC_VERIFY_BASE_URL,
+    config.ADMIT_CARD_PROCESSING_DELAY_MS,
+  );
 
   const app = buildExaminationApp({
     logger,
     clock,
     allocationService,
+    admitCardService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

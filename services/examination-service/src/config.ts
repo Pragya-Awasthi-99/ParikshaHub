@@ -11,7 +11,10 @@ const envSchema = baseEnvSchema.extend({
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
   S3_BUCKET_ADMIT_CARDS: z.string().default('parikshahub-admit-cards'),
-  WORKER_PREFETCH: z.coerce.number().int().positive().default(10),
+  S3_BUCKET_PHOTOS: z.string().default('parikshahub-photos'),
+  PUBLIC_VERIFY_BASE_URL: z.string().default('http://localhost:8080'),
+  WORKER_PREFETCH: z.coerce.number().int().positive().default(5),
+  ADMIT_CARD_PROCESSING_DELAY_MS: z.coerce.number().int().min(0).max(5000).default(0),
 });
 
 export function loadConfig() {

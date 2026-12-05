@@ -8,6 +8,7 @@ export interface OutboxRecord {
   schemaVersion: number;
   routingKey: string;
   payload: unknown;
+  priority?: number;
 }
 
 export interface OutboxStore {
@@ -24,8 +25,8 @@ export class OutboxRelay {
     private readonly store: OutboxStore,
     private readonly rabbit: RabbitClient,
     private readonly logger: Logger,
-    private readonly intervalMs = 500,
-    private readonly batchSize = 50,
+    private readonly intervalMs = 250,
+    private readonly batchSize = 200,
   ) {}
 
   start(): void {
@@ -47,17 +48,26 @@ export class OutboxRelay {
     this.running = true;
     let publishedCount = 0;
     try {
-      const records = await this.store.claimPending(this.batchSize);
-      for (const rec of records) {
-        try {
-          await this.rabbit.publish(rec.routingKey, rec.payload as EventEnvelope);
-          await this.store.markPublished(rec.id);
-          publishedCount += 1;
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          this.logger.error({ err, outboxId: rec.id }, 'Failed to publish outbox event');
-          await this.store.markFailed(rec.id, message);
+      while (true) {
+        const records = await this.store.claimPending(this.batchSize);
+        if (records.length === 0) break;
+
+        for (const rec of records) {
+          try {
+            await this.rabbit.publish(rec.routingKey, rec.payload as EventEnvelope, {
+              priority: rec.priority,
+            });
+            await this.store.markPublished(rec.id);
+            publishedCount += 1;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.logger.error({ err, outboxId: rec.id }, 'Failed to publish outbox event');
+            await this.store.markFailed(rec.id, message);
+            return publishedCount;
+          }
         }
+
+        if (records.length < this.batchSize) break;
       }
       return publishedCount;
     } finally {

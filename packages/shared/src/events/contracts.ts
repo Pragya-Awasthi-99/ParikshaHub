@@ -52,6 +52,9 @@ export const applicationPaymentConfirmedPayloadSchema = z.object({
   applicationId: z.string().uuid(),
   applicationNumber: z.string().min(1),
   candidateId: z.string().uuid(),
+  fullName: z.string().optional(),
+  dob: z.string().optional(),
+  photoKey: z.string().nullable().optional(),
   paymentMode: z.enum(['GATEWAY', 'WAIVER']),
   amountPaidInr: z.number().int().min(0),
   paymentIntentId: z.string().uuid().optional(),
@@ -64,7 +67,25 @@ export const applicationPaymentConfirmedPayloadSchema = z.object({
   confirmedAt: z.string().datetime(),
 });
 
+export const applicationPhotoUpdatedPayloadSchema = z.object({
+  candidateId: z.string().uuid(),
+  photoKey: z.string().min(1),
+  updatedAt: z.string().datetime(),
+});
+
+export const admitCardRequestedPayloadSchema = z.object({
+  admitCardId: z.string().uuid(),
+  batchRunId: z.string().uuid(),
+  applicationId: z.string().uuid(),
+  cardVersion: z.number().int().positive(),
+  priority: z.number().int().min(1).max(10).default(1),
+});
+
 export type SmokePingPayload = z.infer<typeof smokePingPayloadSchema>;
 export type ApplicationPaymentConfirmedPayload = z.infer<
   typeof applicationPaymentConfirmedPayloadSchema
 >;
+export type ApplicationPhotoUpdatedPayload = z.infer<
+  typeof applicationPhotoUpdatedPayloadSchema
+>;
+export type AdmitCardRequestedPayload = z.infer<typeof admitCardRequestedPayloadSchema>;

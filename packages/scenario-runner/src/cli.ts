@@ -1,6 +1,7 @@
 import { createSeededPrng, type ScenarioContext, type ScenarioFn } from './runner';
 import { runScenario1 } from './scenarios/scenario1';
 import { runScenario2 } from './scenarios/scenario2';
+import { runScenario4 } from './scenarios/scenario4';
 import { runSmokeScenario } from './scenarios/smoke';
 
 const REGISTRY: Record<string, ScenarioFn> = {
@@ -9,6 +10,8 @@ const REGISTRY: Record<string, ScenarioFn> = {
   'scenario-1': runScenario1,
   '2': runScenario2,
   'scenario-2': runScenario2,
+  '4': runScenario4,
+  'scenario-4': runScenario4,
 };
 
 function parseArgs(argv: string[]) {

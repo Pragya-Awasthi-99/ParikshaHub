@@ -1,9 +1,14 @@
 import {
   checkRedisReady,
+  checkS3BucketReady,
   createLogger,
   createRedisClient,
+  createS3Client,
+  ensureS3BucketExists,
+  getS3ObjectBuffer,
   InjectableClock,
   OutboxRelay,
+  putS3Object,
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
@@ -18,9 +23,16 @@ async function main() {
   const logger = createLogger('application-service', config.LOG_LEVEL);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
+  const s3 = createS3Client({
+    endpoint: config.S3_ENDPOINT,
+    region: config.S3_REGION,
+    accessKey: config.S3_ACCESS_KEY,
+    secretKey: config.S3_SECRET_KEY,
+  });
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 
   await rabbit.connect();
+  await ensureS3BucketExists(s3, config.S3_BUCKET_PHOTOS);
 
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
@@ -35,6 +47,11 @@ async function main() {
     clock,
     logger,
     config.PUBLIC_BASE_URL,
+    {
+      putPhoto: (key, body, contentType) =>
+        putS3Object(s3, { bucket: config.S3_BUCKET_PHOTOS, key, body, contentType }),
+      getPhoto: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_PHOTOS, key }),
+    },
   );
 
   const app = buildApplicationApp({
@@ -49,6 +66,10 @@ async function main() {
       { name: 'postgres:app_db', check: checkDbReady },
       { name: 'rabbitmq', check: () => rabbit.ping() },
       { name: 'redis', check: () => checkRedisReady(redis) },
+      {
+        name: `s3:${config.S3_BUCKET_PHOTOS}`,
+        check: () => checkS3BucketReady(s3, config.S3_BUCKET_PHOTOS),
+      },
     ],
   });
 

@@ -1,18 +1,26 @@
 import {
+  admitCardRequestedPayloadSchema,
   applicationPaymentConfirmedPayloadSchema,
+  applicationPhotoUpdatedPayloadSchema,
   createLogger,
   createRedisClient,
+  createS3Client,
+  ensureS3BucketExists,
   EVENT_TYPES,
+  getS3ObjectBuffer,
   InjectableClock,
+  OutboxRelay,
   PRIORITY_LEVELS,
+  putS3Object,
   QUEUES,
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
 import { z } from 'zod';
+import { AdmitCardService } from './admit-card-service';
 import { ExaminationAllocationService } from './allocation-service';
 import { loadConfig } from './config';
-import { prisma } from './db';
+import { createPrismaOutboxStore, prisma } from './db';
 
 const allocationRunRequestedPayloadSchema = z.object({
   allocationRunId: z.string().uuid(),
@@ -23,8 +31,40 @@ async function main() {
   const logger = createLogger('examination-worker', config.LOG_LEVEL);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
+  const s3 = createS3Client({
+    endpoint: config.S3_ENDPOINT,
+    region: config.S3_REGION,
+    accessKey: config.S3_ACCESS_KEY,
+    secretKey: config.S3_SECRET_KEY,
+  });
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
+
+  await rabbit.connect();
+  await ensureS3BucketExists(s3, config.S3_BUCKET_ADMIT_CARDS);
+  await ensureS3BucketExists(s3, config.S3_BUCKET_PHOTOS);
+
+  const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
+  outboxRelay.start();
+
   const allocationService = new ExaminationAllocationService(prisma, clock, logger);
+  const admitCardService = new AdmitCardService(
+    prisma,
+    clock,
+    logger,
+    {
+      putPdf: (key, body) =>
+        putS3Object(s3, {
+          bucket: config.S3_BUCKET_ADMIT_CARDS,
+          key,
+          body,
+          contentType: 'application/pdf',
+        }),
+      getPdf: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_ADMIT_CARDS, key }),
+      getPhoto: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_PHOTOS, key }),
+    },
+    config.PUBLIC_VERIFY_BASE_URL,
+    config.ADMIT_CARD_PROCESSING_DELAY_MS,
+  );
 
   await rabbit.ensureQueue({
     queue: QUEUES.EXAM_ALLOCATION,
@@ -98,10 +138,7 @@ async function main() {
         });
         return true;
       });
-      if (!claimed) {
-        logger.info({ eventId: envelope.eventId }, 'Duplicate allocation run event skipped');
-        return;
-      }
+      if (!claimed) return;
       await allocationService.executeAllocationRun(
         payload.allocationRunId,
         envelope.correlationId,
@@ -109,7 +146,6 @@ async function main() {
       return;
     }
 
-    // Foundation fallback for future events (e.g. CENTRE_CANCELLED in Scenario 3)
     await prisma.processedEvent.upsert({
       where: {
         eventId_consumerName: {
@@ -123,13 +159,58 @@ async function main() {
         consumerName: 'examination-allocation-worker',
       },
     });
-    logger.info(
-      { eventId: envelope.eventId, eventType: envelope.eventType },
-      'Recorded unhandled allocation queue event',
-    );
   });
 
   await rabbit.consume(QUEUES.EXAM_ADMIT_CARD, config.WORKER_PREFETCH, async (envelope) => {
+    if (envelope.eventType === EVENT_TYPES.ADMIT_CARD_REQUESTED) {
+      const payload = admitCardRequestedPayloadSchema.parse(envelope.payload);
+      const outcome = await admitCardService.processAdmitCardJob({
+        admitCardId: payload.admitCardId,
+        eventId: envelope.eventId,
+        correlationId: envelope.correlationId,
+      });
+      logger.info(
+        {
+          eventId: envelope.eventId,
+          admitCardId: payload.admitCardId,
+          outcome: outcome.outcome,
+        },
+        'Processed admit card generation job',
+      );
+      return;
+    }
+
+    if (envelope.eventType === EVENT_TYPES.APPLICATION_PHOTO_UPDATED) {
+      const payload = applicationPhotoUpdatedPayloadSchema.parse(envelope.payload);
+      await prisma.$transaction(async (tx) => {
+        const already = await tx.processedEvent.findUnique({
+          where: {
+            eventId_consumerName: {
+              eventId: envelope.eventId,
+              consumerName: 'examination-admit-card-worker',
+            },
+          },
+        });
+        if (already) return;
+        await tx.processedEvent.create({
+          data: {
+            eventId: envelope.eventId,
+            consumerName: 'examination-admit-card-worker',
+          },
+        });
+        await allocationService.updateCandidatePhotoKey(
+          tx,
+          payload.candidateId,
+          payload.photoKey,
+        );
+      });
+      logger.info(
+        { eventId: envelope.eventId, candidateId: payload.candidateId },
+        'Synchronized updated candidate photoKey to exam_db',
+      );
+      return;
+    }
+
     await prisma.processedEvent.upsert({
       where: {
         eventId_consumerName: {
@@ -143,15 +224,12 @@ async function main() {
         consumerName: 'examination-admit-card-worker',
       },
     });
-    logger.info(
-      { eventId: envelope.eventId, eventType: envelope.eventType },
-      'Processed admit card event (foundation stub)',
-    );
   });
 
   logger.info({ prefetch: config.WORKER_PREFETCH }, 'examination-worker started');
 
   registerGracefulShutdown(logger, async () => {
+    outboxRelay.stop();
     await rabbit.close();
     await redis.quit().catch(() => undefined);
     await prisma.$disconnect();

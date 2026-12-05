@@ -82,6 +82,11 @@ services:
       APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql://app_user:app_pass_dev@postgres:5432/app_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
+      S3_BUCKET_PHOTOS: ${S3_BUCKET_PHOTOS:-parikshahub-photos}
       SIMULATORS_URL: ${SIMULATORS_URL:-http://simulators:4010}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://application-service:4001}
       PAYMENT_GATEWAY_TIMEOUT_MS: ${PAYMENT_GATEWAY_TIMEOUT_MS:-1500}
@@ -93,6 +98,8 @@ services:
       rabbitmq:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      s3:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -123,6 +130,8 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
       S3_BUCKET_ADMIT_CARDS: ${S3_BUCKET_ADMIT_CARDS:-parikshahub-admit-cards}
+      S3_BUCKET_PHOTOS: ${S3_BUCKET_PHOTOS:-parikshahub-photos}
+      PUBLIC_VERIFY_BASE_URL: ${PUBLIC_VERIFY_BASE_URL:-http://localhost:8080}
     ports:
       - "4002:4002"
     depends_on:
@@ -160,7 +169,9 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin123}
       S3_BUCKET_ADMIT_CARDS: ${S3_BUCKET_ADMIT_CARDS:-parikshahub-admit-cards}
-      WORKER_PREFETCH: 10
+      S3_BUCKET_PHOTOS: ${S3_BUCKET_PHOTOS:-parikshahub-photos}
+      PUBLIC_VERIFY_BASE_URL: ${PUBLIC_VERIFY_BASE_URL:-http://localhost:8080}
+      WORKER_PREFETCH: 5
     depends_on:
       examination-service:
         condition: service_healthy

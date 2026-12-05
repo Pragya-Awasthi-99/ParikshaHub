@@ -22,6 +22,7 @@ model OutboxEvent {
   eventType     String    @map("event_type")
   schemaVersion Int       @default(1) @map("schema_version")
   routingKey    String    @map("routing_key")
+  priority      Int       @default(5)
   payload       Json
   status        String    @default("PENDING")
   attempts      Int       @default(0)
@@ -80,6 +81,9 @@ model EligibleApplicant {
   applicationId       String   @id @db.Uuid @map("application_id")
   applicationNumber   String   @unique @map("application_number")
   candidateId         String   @unique @db.Uuid @map("candidate_id")
+  fullName            String?  @map("full_name")
+  dob                 String?
+  photoKey            String?  @map("photo_key")
   districtPref1       String   @map("district_pref_1")
   districtPref2       String   @map("district_pref_2")
   districtPref3       String   @map("district_pref_3")
@@ -130,4 +134,41 @@ model SeatAllocation {
   @@unique([centreShiftId, seatNumber])
   @@index([allocationRunId])
   @@map("seat_allocations")
+}
+
+model AdmitCardBatchRun {
+  id              String      @id @default(uuid()) @db.Uuid
+  allocationRunId String?     @db.Uuid @map("allocation_run_id")
+  status          String
+  totalCards      Int         @default(0) @map("total_cards")
+  startedAt       DateTime?   @map("started_at")
+  completedAt     DateTime?   @map("completed_at")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+  cards           AdmitCard[]
+
+  @@map("admit_card_batch_runs")
+}
+
+model AdmitCard {
+  id            String            @id @default(uuid()) @db.Uuid
+  batchRunId    String            @db.Uuid @map("batch_run_id")
+  applicationId String            @db.Uuid @map("application_id")
+  candidateId   String            @db.Uuid @map("candidate_id")
+  rollNumber    String            @map("roll_number")
+  cardVersion   Int               @default(1) @map("card_version")
+  qrToken       String            @unique @map("qr_token")
+  status        String
+  pdfS3Key      String?           @map("pdf_s3_key")
+  pdfSha256     String?           @map("pdf_sha256")
+  priority      Int               @default(1)
+  issuedAt      DateTime?         @map("issued_at")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+  batchRun      AdmitCardBatchRun @relation(fields: [batchRunId], references: [id])
+
+  @@unique([applicationId, cardVersion])
+  @@index([batchRunId, status])
+  @@index([candidateId])
+  @@map("admit_cards")
 }

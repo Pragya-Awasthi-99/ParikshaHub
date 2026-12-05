@@ -61,6 +61,9 @@ function buildPaymentConfirmedOutboxData(params: {
     submittedAt: Date;
   };
   candidate: {
+    fullName: string;
+    dob: Date;
+    photoKey: string | null;
     requiresGroundFloor: boolean;
     requiresScribe: boolean;
   };
@@ -83,6 +86,9 @@ function buildPaymentConfirmedOutboxData(params: {
       applicationId: params.application.id,
       applicationNumber: params.application.applicationNumber,
       candidateId: params.application.candidateId,
+      fullName: params.candidate.fullName,
+      dob: params.candidate.dob.toISOString().slice(0, 10),
+      photoKey: params.candidate.photoKey,
       paymentMode: params.paymentMode,
       amountPaidInr: params.amountPaidInr,
       paymentIntentId: params.paymentIntentId,
@@ -111,6 +117,32 @@ function buildPaymentConfirmedOutboxData(params: {
   };
 }
 
+export interface PhotoObjectStore {
+  putPhoto(key: string, body: Buffer, contentType: string): Promise<void>;
+  getPhoto(key: string): Promise<Buffer>;
+}
+
+export function detectImageMime(buffer: Buffer): 'image/png' | 'image/jpeg' | null {
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  return null;
+}
+
 export class ApplicationPaymentService {
   constructor(
     private readonly prisma: PrismaClient,
@@ -118,7 +150,99 @@ export class ApplicationPaymentService {
     private readonly clock: Clock,
     private readonly logger: Logger,
     private readonly callbackBaseUrl: string,
+    private readonly photoStore?: PhotoObjectStore,
   ) {}
+
+  async uploadCandidatePhoto(
+    candidateId: string,
+    imageBase64: string,
+    correlationId: string,
+  ) {
+    if (!this.photoStore) {
+      throw new DomainError(500, 'Photo object store is not configured');
+    }
+    const candidate = await this.prisma.candidate.findUnique({
+      where: { id: candidateId },
+    });
+    if (!candidate) {
+      throw new DomainError(404, 'Candidate not found');
+    }
+
+    const cleanB64 = imageBase64.replace(/^data:image\/\w+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0 || buf.length > 2 * 1024 * 1024) {
+      throw new DomainError(400, 'Photo must be a non-empty PNG or JPEG up to 2MB');
+    }
+    const mime = detectImageMime(buf);
+    if (!mime) {
+      throw new DomainError(400, 'Invalid image format; only PNG and JPEG are supported');
+    }
+
+    const ext = mime === 'image/png' ? 'png' : 'jpg';
+    const photoKey = `candidates/${candidateId}/${randomUUID()}.${ext}`;
+    await this.photoStore.putPhoto(photoKey, buf, mime);
+
+    const now = await this.clock.now();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const cand = await tx.candidate.update({
+        where: { id: candidateId },
+        data: { photoKey },
+      });
+
+      const envelope = createEventEnvelope({
+        eventType: EVENT_TYPES.APPLICATION_PHOTO_UPDATED,
+        schemaVersion: 1,
+        correlationId,
+        occurredAt: now,
+        producer: 'application-service',
+        aggregateId: candidateId,
+        payload: {
+          candidateId,
+          photoKey,
+          updatedAt: now.toISOString(),
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          id: envelope.eventId,
+          aggregateId: candidateId,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.APPLICATION_PHOTO_UPDATED,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      return cand;
+    });
+
+    return {
+      candidateId: updated.id,
+      photoKey: updated.photoKey,
+      contentType: mime,
+    };
+  }
+
+  async getCandidatePhoto(candidateId: string): Promise<{ buffer: Buffer; contentType: string }> {
+    if (!this.photoStore) {
+      throw new DomainError(500, 'Photo object store is not configured');
+    }
+    const candidate = await this.prisma.candidate.findUnique({
+      where: { id: candidateId },
+      select: { photoKey: true },
+    });
+    if (!candidate) {
+      throw new DomainError(404, 'Candidate not found');
+    }
+    if (!candidate.photoKey) {
+      throw new DomainError(404, 'Candidate has not uploaded a photo yet');
+    }
+    const buffer = await this.photoStore.getPhoto(candidate.photoKey);
+    const contentType = candidate.photoKey.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+    return { buffer, contentType };
+  }
 
   async registerCandidate(input: RegisterCandidateInput) {
     try {

@@ -52,6 +52,7 @@ flowchart LR
 - [ADR-005: Public QR Privacy and Notification Throughput](decisions/ADR-005-qr-privacy-and-notification-throughput.md)
 - [ADR-006: Payment Idempotency, Timeout Handling, and Conflict Reconciliation](decisions/ADR-006-payment-idempotency-and-reconciliation.md)
 - [ADR-007: Deterministic Seat Allocation Algorithm and Capacity Protection](decisions/ADR-007-deterministic-seat-allocation.md)
+- [ADR-008: Crash-Resilient Admit Card Generation, Object Storage, and QR Privacy](decisions/ADR-008-admit-cards-object-storage-and-crash-recovery.md)
 
 ## 4. Scenario Status Matrix
 
@@ -60,4 +61,5 @@ flowchart LR
 | `smoke` (Foundation) | Implemented & Verified | Verifies readiness, DB isolation, Redis clock sync, and gated fault controls |
 | 1 (Payment reliability) | Implemented & Verified | ₹500 fee / `SC`/`ST`/`PWD` waiver (engineering assumption per ADR-006), idempotency, `PENDING_GATEWAY` timeout hold, 1hr virtual-clock delayed callback dedup, conflict reconciliation, Outbox (`tests/integration/scenario1.test.ts`, `--scenario 1 --seed 42`) |
 | 2 (Deterministic seat allocation) | Implemented & Verified | Multi-round `(pref 1..3, submittedAt, applicationId)` engine, accessibility preservation, DB `CHECK`/`UNIQUE` + advisory lock, background worker (`tests/integration/scenario2.test.ts`, `--scenario 2 --seed 42`, and 900k-applicant scale test in `tests/scale/allocation-900k.test.ts`: 3.86s / 2.59s) |
-| 3–18 (Remaining Scenarios) | Planned | Prioritized in Phases 2–4 (Next: Scenario 4 crash-resilient admit card generation) |
+| 4 (Crash-resilient admit card generation) | Implemented & Verified | S3 photo upload, `pdfkit`+`qrcode` PDFs in RustFS S3, ack-after-commit, partial unique index, live `docker kill` recovery (`tests/integration/scenario4.test.ts`, `--scenario 4 --seed 42`, and 900k state-recovery + 50-PDF benchmark in `tests/scale/admit-cards-900k.test.ts`) |
+| 3, 5–18 (Remaining Scenarios) | Planned | Prioritized in Phases 2–4 (Next: Scenario 7 resumable & duplicate-safe sheet ingestion) |

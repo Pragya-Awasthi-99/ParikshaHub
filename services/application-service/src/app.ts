@@ -3,6 +3,7 @@ import {
   createBaseApp,
   getCorrelationId,
   InjectableClock,
+  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
   type TestControlConfig,
@@ -43,6 +44,10 @@ const callbackSchema = z.object({
   status: z.enum(['CAPTURED', 'FAILED']),
   amountInr: z.number().int().positive(),
   sentAt: z.string().optional(),
+});
+
+const uploadPhotoSchema = z.object({
+  imageBase64: z.string().min(8),
 });
 
 function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
@@ -99,6 +104,47 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
       asyncRoute(async (req, res) => {
         const candidate = await svc.getCandidate(req.params.id!);
         res.json(candidate);
+      }),
+    );
+
+    app.post(
+      '/api/v1/candidates/:id/photo',
+      asyncRoute(async (req, res) => {
+        const parsed = uploadPhotoSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const result = await svc.uploadCandidatePhoto(
+          req.params.id!,
+          parsed.data.imageBase64,
+          getCorrelationId() ?? 'unknown',
+        );
+        res.status(200).json(result);
+      }),
+    );
+
+    app.get(
+      '/api/v1/candidates/:id/photo',
+      asyncRoute(async (req, res) => {
+        const requesterId = req.header('x-candidate-id');
+        const testAuth = isAuthorizedTestControl(
+          req.header('x-test-control-token'),
+          deps.testControls,
+        );
+        if (!testAuth.allowed) {
+          if (!requesterId) {
+            res.status(401).json({ error: 'X-Candidate-Id header required to view candidate photo' });
+            return;
+          }
+          if (requesterId !== req.params.id) {
+            res.status(403).json({ error: 'Forbidden: cannot access another candidate photo' });
+            return;
+          }
+        }
+        const { buffer, contentType } = await svc.getCandidatePhoto(req.params.id!);
+        res.setHeader('content-type', contentType);
+        res.status(200).send(buffer);
       }),
     );
 

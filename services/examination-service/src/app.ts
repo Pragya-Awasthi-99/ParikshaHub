@@ -3,6 +3,7 @@ import {
   createBaseApp,
   getCorrelationId,
   InjectableClock,
+  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
   requireTestControlAuth,
@@ -10,6 +11,7 @@ import {
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
+import { AdmitCardService } from './admit-card-service';
 import { ExamDomainError, ExaminationAllocationService } from './allocation-service';
 
 export interface ExaminationAppDeps {
@@ -18,6 +20,7 @@ export interface ExaminationAppDeps {
   clock: InjectableClock;
   testControls: TestControlConfig;
   allocationService?: ExaminationAllocationService;
+  admitCardService?: AdmitCardService;
 }
 
 const createCentreSchema = z.object({
@@ -44,6 +47,9 @@ const bulkApplicantsSchema = z.object({
         applicationId: z.string().uuid(),
         applicationNumber: z.string().min(1),
         candidateId: z.string().uuid(),
+        fullName: z.string().optional(),
+        dob: z.string().optional(),
+        photoKey: z.string().nullable().optional(),
         districtPref1: z.string().min(2),
         districtPref2: z.string().min(2),
         districtPref3: z.string().min(2),
@@ -73,6 +79,27 @@ function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Pro
   };
 }
 
+function assertCandidateAccess(
+  req: Request,
+  res: Response,
+  expectedCandidateId: string,
+  testControls: TestControlConfig,
+): boolean {
+  const testAuth = isAuthorizedTestControl(req.header('x-test-control-token'), testControls);
+  if (testAuth.allowed) return true;
+
+  const requester = req.header('x-candidate-id') ?? (typeof req.query.candidateId === 'string' ? req.query.candidateId : undefined);
+  if (!requester) {
+    res.status(401).json({ error: 'X-Candidate-Id header required to access candidate admit card' });
+    return false;
+  }
+  if (requester !== expectedCandidateId) {
+    res.status(403).json({ error: 'Forbidden: cannot access another candidate admit card' });
+    return false;
+  }
+  return true;
+}
+
 export function buildExaminationApp(deps: ExaminationAppDeps) {
   const app = createBaseApp({
     serviceName: 'examination-service',
@@ -86,7 +113,7 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
     res.json({
       service: 'examination-service',
       domain: 'centres-allocation-attendance-admit-cards',
-      status: 'scenario-2-ready',
+      status: 'scenario-4-ready',
     });
   });
 
@@ -164,7 +191,6 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       }),
     );
 
-    // Authorized test-only seed/reset controls for reproducible Scenario 2 / scale runs
     app.post(
       '/internal/examination/applicants/bulk',
       testAuth,
@@ -185,6 +211,71 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       asyncRoute(async (_req, res) => {
         await svc.resetTestDataForScenario();
         res.json({ reset: true });
+      }),
+    );
+  }
+
+  if (deps.admitCardService) {
+    const cards = deps.admitCardService;
+
+    app.post(
+      '/api/v1/examination/admit-cards/generate',
+      asyncRoute(async (req, res) => {
+        const allocationRunId =
+          typeof req.body?.allocationRunId === 'string' ? req.body.allocationRunId : undefined;
+        const result = await cards.startBatchGeneration(
+          getCorrelationId() ?? 'unknown',
+          allocationRunId,
+        );
+        res.status(202).json(result);
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/admit-cards/batches',
+      asyncRoute(async (_req, res) => {
+        const items = await cards.listBatches();
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/admit-cards/batches/:batchId',
+      asyncRoute(async (req, res) => {
+        const status = await cards.getBatchStatus(req.params.batchId!);
+        res.json(status);
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/admit-cards/verify/:qrToken',
+      asyncRoute(async (req, res) => {
+        const verification = await cards.verifyQrToken(req.params.qrToken!);
+        res.status(verification.valid ? 200 : 404).json(verification);
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/admit-cards/by-application/:applicationId',
+      asyncRoute(async (req, res) => {
+        const card = await cards.getCandidateCardStatus(req.params.applicationId!);
+        if (!assertCandidateAccess(req, res, card.candidateId, deps.testControls)) return;
+        res.json(card);
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/admit-cards/:applicationId/download',
+      asyncRoute(async (req, res) => {
+        const card = await cards.getCandidateCardStatus(req.params.applicationId!);
+        if (!assertCandidateAccess(req, res, card.candidateId, deps.testControls)) return;
+        const pdf = await cards.getCandidateCardPdf(req.params.applicationId!);
+        res.setHeader('content-type', 'application/pdf');
+        res.setHeader(
+          'content-disposition',
+          `inline; filename="${pdf.rollNumber}-v${pdf.cardVersion}.pdf"`,
+        );
+        res.status(200).send(pdf.buffer);
       }),
     );
   }

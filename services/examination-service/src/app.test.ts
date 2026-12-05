@@ -2,6 +2,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createLogger, InjectableClock } from '@parikshahub/shared';
 import { allocateSeatsDeterministically, type AllocatorApplicant, type AllocatorShift } from './allocator';
+import { generateAdmitCardPdf } from './admit-card-pdf';
 import { buildExaminationApp } from './app';
 
 describe('examination-service foundation and deterministic allocator', () => {
@@ -20,7 +21,36 @@ describe('examination-service foundation and deterministic allocator', () => {
 
     const info = await request(app).get('/api/v1/examination/info');
     expect(info.status).toBe(200);
-    expect(info.body.status).toBe('scenario-2-ready');
+    expect(info.body.status).toBe('scenario-4-ready');
+  });
+
+  it('generates a valid PDF binary with QR code and candidate details', async () => {
+    // Minimal 1x1 transparent PNG
+    const samplePng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const out = await generateAdmitCardPdf({
+      rollNumber: 'PH26-D01-C1-S1-0001',
+      applicationNumber: 'PH2026-TEST01',
+      fullName: 'Priya Test Candidate',
+      dob: '1998-05-14',
+      requiresGroundFloor: true,
+      requiresScribe: false,
+      centreCode: 'D01-C1',
+      centreName: 'Test Centre',
+      districtCode: 'D01',
+      shiftCode: 'SHIFT_1',
+      startsAtIso: '2026-12-20T09:00:00.000Z',
+      seatNumber: 1,
+      cardVersion: 1,
+      qrVerifyUrl: 'http://localhost:8080/api/v1/examination/admit-cards/verify/tok-1',
+      photoBuffer: samplePng,
+    });
+
+    expect(out.pdfBuffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(out.pdfBuffer.length).toBeGreaterThan(1000);
+    expect(out.sha256).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it('allocates deterministically by district preference, timestamp, and accessibility with zero overfill', () => {
