@@ -113,13 +113,13 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
   if (deps.authService) {
     const authSvc = deps.authService;
 
-    app.get(
-      '/api/v1/auth/demo-accounts',
-      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
-      (_req, res) => {
-        res.json({ accounts: DEMO_ACCOUNTS_METADATA });
-      },
-    );
+    app.get('/api/v1/auth/demo-accounts', (_req, res) => {
+      if (!deps.testControls.enableTestControls) {
+        res.status(404).json({ error: 'Demo accounts disabled outside test/demo environment' });
+        return;
+      }
+      res.json({ accounts: DEMO_ACCOUNTS_METADATA });
+    });
 
     app.post(
       '/api/v1/auth/register',

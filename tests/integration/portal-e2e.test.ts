@@ -98,8 +98,12 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       const unauthMe = await webJson('/api/v1/auth/me');
       expect(unauthMe.status).toBe(401);
 
-      const unauthDemo = await webJson('/api/v1/auth/demo-accounts');
-      expect(unauthDemo.status).toBe(401);
+      // Demo credentials are served for the /login Demo Passwords panel when test/demo mode is enabled
+      const demoRes = await webJson<{ accounts: Array<{ role: string; email: string; secretHint: string }> }>(
+        '/api/v1/auth/demo-accounts',
+      );
+      expect(demoRes.status).toBe(200);
+      expect(demoRes.body.accounts.length).toBeGreaterThanOrEqual(4);
 
       const forgedAdmin = await webJson('/api/v1/evaluation/answer-keys', {
         method: 'POST',
@@ -178,10 +182,6 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(regA.status).toBe(201);
       const candACookie = extractCookieValue(regA.headers)!;
       const candAId = regA.body.candidate.id;
-
-      // Candidate session must be rejected from staff demo-accounts endpoint (403)
-      const candDemoRes = await webJson('/api/v1/auth/demo-accounts', { cookie: candACookie });
-      expect(candDemoRes.status).toBe(403);
 
       const regB = await webJson<{ candidate: { id: string; isPwd: boolean } }>('/api/v1/auth/register', {
         method: 'POST',

@@ -105,10 +105,10 @@ describe('application-service foundation and fee rules', () => {
     expect(detectImageMime(txt)).toBeNull();
   });
 
-  it('blocks /api/v1/auth/demo-accounts for unauthenticated visitors and candidates', async () => {
+  it('serves /api/v1/auth/demo-accounts only when test/demo controls are enabled', async () => {
     const logger = createLogger('application-service-test', 'error');
     const jwtSecret = 'test-jwt-secret-123456';
-    const app = buildApplicationApp({
+    const disabledApp = buildApplicationApp({
       logger,
       clock: new InjectableClock('system'),
       testControls: { enableTestControls: false },
@@ -117,26 +117,21 @@ describe('application-service foundation and fee rules', () => {
       authService: {} as never,
     });
 
-    const anon = await request(app).get('/api/v1/auth/demo-accounts');
-    expect(anon.status).toBe(401);
+    const disabledRes = await request(disabledApp).get('/api/v1/auth/demo-accounts');
+    expect(disabledRes.status).toBe(404);
 
-    const candToken = signAuthToken(
-      { sub: 'c1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C', candidateId: 'c1' },
+    const enabledApp = buildApplicationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: true, testControlToken: 'tok-123456' },
       jwtSecret,
-    );
-    const candRes = await request(app)
-      .get('/api/v1/auth/demo-accounts')
-      .set('authorization', `Bearer ${candToken}`);
-    expect(candRes.status).toBe(403);
-
-    const ctrlToken = signAuthToken(
-      { sub: 's1', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
-      jwtSecret,
-    );
-    const ctrlRes = await request(app)
-      .get('/api/v1/auth/demo-accounts')
-      .set('authorization', `Bearer ${ctrlToken}`);
-    expect(ctrlRes.status).toBe(200);
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      authService: {} as never,
+    });
+    const enabledRes = await request(enabledApp).get('/api/v1/auth/demo-accounts');
+    expect(enabledRes.status).toBe(200);
+    expect(Array.isArray(enabledRes.body.accounts)).toBe(true);
+    expect(enabledRes.body.accounts.length).toBeGreaterThanOrEqual(4);
   });
 
   it('prevents duplicate ₹100 objection payments and issues exactly-once refunds under duplicate events', async () => {

@@ -1,10 +1,18 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
-import { LogIn, ShieldCheck, UserPlus } from 'lucide-react';
+import { ChevronDown, ChevronUp, KeyRound, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { apiJson } from '../lib/api';
 import { defaultHomeForRole } from '../lib/roles';
 import { PublicLayout } from '../components/PublicLayout';
-import { AlertBanner, LoadingState } from '../components/UiPrimitives';
+import { AlertBanner, LoadingState, StatusBadge } from '../components/UiPrimitives';
+
+interface DemoAccount {
+  role: string;
+  label: string;
+  email: string;
+  secretHint: string;
+}
 
 export function LoginPage() {
   const { user, loading, login } = useAuth();
@@ -13,6 +21,24 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const [demoExpanded, setDemoExpanded] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiJson<{ accounts: DemoAccount[] }>('/api/v1/auth/demo-accounts')
+      .then((res) => {
+        if (active && Array.isArray(res.accounts)) {
+          setDemoAccounts(res.accounts);
+        }
+      })
+      .catch(() => {
+        // Hidden gracefully when backend disables demo accounts
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -40,9 +66,15 @@ export function LoginPage() {
     }
   }
 
+  function applyDemoAccount(acc: DemoAccount) {
+    setEmail(acc.email);
+    setPassword(acc.secretHint);
+    setError('');
+  }
+
   return (
     <PublicLayout title="Portal Sign In">
-      <div style={{ maxWidth: 480, margin: '1rem auto' }}>
+      <div style={{ maxWidth: 540, margin: '1rem auto' }}>
         <div className="ph-page-header">
           <div>
             <h1 className="ph-h1">Portal Sign In</h1>
@@ -92,6 +124,76 @@ export function LoginPage() {
             </button>
           </div>
         </form>
+
+        {demoAccounts.length > 0 && (
+          <section className="ph-card" aria-label="Demo Account Credentials">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <KeyRound size={16} color="#142D4E" />
+                <h2 className="ph-h2" style={{ margin: 0, fontSize: '0.98rem' }}>Demo Passwords</h2>
+              </div>
+              <button
+                type="button"
+                className="ph-btn ph-btn-sm"
+                onClick={() => setDemoExpanded((prev) => !prev)}
+                aria-expanded={demoExpanded}
+              >
+                {demoExpanded ? (
+                  <>
+                    <ChevronUp size={14} /> Hide
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown size={14} /> Show
+                  </>
+                )}
+              </button>
+            </div>
+
+            {demoExpanded && (
+              <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                  Select a demo role below to auto-fill its email and password into the login form.
+                </p>
+                {demoAccounts.map((acc) => (
+                  <div
+                    key={acc.email}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.75rem',
+                      padding: '0.6rem 0.75rem',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 6,
+                      backgroundColor: 'var(--color-beige)',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.15rem', flexWrap: 'wrap' }}>
+                        <StatusBadge tone="info">{acc.role}</StatusBadge>
+                        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--color-text)' }}>
+                          {acc.label.replace(' (Synthetic)', '')}
+                        </span>
+                      </div>
+                      <div className="ph-mono" style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+                        {acc.email} &nbsp;|&nbsp; <strong style={{ color: 'var(--color-navy)' }}>{acc.secretHint}</strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="ph-btn ph-btn-sm"
+                      onClick={() => applyDemoAccount(acc)}
+                    >
+                      Fill
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         <section className="ph-panel-beige" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <div>
