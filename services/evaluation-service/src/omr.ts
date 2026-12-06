@@ -28,6 +28,56 @@ export type OmrExtractionResult =
  * - Arbitrary, unreadable, or unsupported images are NEVER converted into synthetic answers;
  *   they return `responses: null` so `evaluation-worker` marks them `REQUIRES_REVIEW`.
  */
+export function validateImageStructure(buf: Buffer): { valid: boolean; reason?: string } {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    let sawIhdr = false;
+    let sawIend = false;
+    const idatChunks: Buffer[] = [];
+    let offset = 8;
+
+    while (offset + 12 <= buf.length) {
+      const length = buf.readUInt32BE(offset);
+      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + length;
+      if (dataEnd + 4 > buf.length) {
+        return { valid: false, reason: `Truncated PNG chunk (${type})` };
+      }
+      const data = buf.subarray(dataStart, dataEnd);
+      if (type === 'IHDR') {
+        if (length < 13) return { valid: false, reason: 'Invalid PNG IHDR chunk length' };
+        sawIhdr = true;
+      } else if (type === 'IDAT') {
+        idatChunks.push(data);
+      } else if (type === 'IEND') {
+        sawIend = true;
+        break;
+      }
+      offset = dataEnd + 4;
+    }
+
+    if (!sawIhdr || !sawIend || idatChunks.length === 0) {
+      return { valid: false, reason: 'Incomplete PNG chunks (missing IHDR, IDAT, or IEND)' };
+    }
+    try {
+      inflateSync(Buffer.concat(idatChunks));
+    } catch {
+      return { valid: false, reason: 'Corrupt PNG IDAT zlib stream' };
+    }
+    return { valid: true };
+  }
+
+  const isJpg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (isJpg) {
+    if (buf.length < 32 || !buf.includes(Buffer.from([0xff, 0xd9]))) {
+      return { valid: false, reason: 'Truncated or incomplete JPEG image stream' };
+    }
+    return { valid: true };
+  }
+
+  return { valid: false, reason: 'Unsupported or corrupt image magic bytes (expected PNG or JPEG)' };
+}
+
 export function extractOmrFromSheetBytes(imageBytes: Buffer): OmrExtractionResult {
   const parsed = tryReadBubbleGridPng(imageBytes);
   if (parsed) {

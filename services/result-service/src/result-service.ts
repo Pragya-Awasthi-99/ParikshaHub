@@ -25,6 +25,9 @@ export interface ExportedNormalisationResponse {
     version: number;
     stage: string;
     totalSheets: number;
+    expectedCandidates?: number;
+    answerKeyVersions?: unknown;
+    completenessVerified?: boolean;
     overallMean: number;
     overallStdDev: number;
   };
@@ -73,12 +76,19 @@ export class HttpEvaluationExporter implements EvaluationExporter {
   }
 }
 
+export interface ResultCacheClient {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, options?: { EX?: number }): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+}
+
 export class ResultProjectionService {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly clock: Clock,
     private readonly logger: Logger,
     private readonly exporter: EvaluationExporter,
+    private readonly cache?: ResultCacheClient,
   ) {}
 
   async handleScoringCompletedEvent(params: {
@@ -124,6 +134,9 @@ export class ResultProjectionService {
             normalisationVersion: exported.run.version,
             stage: exported.run.stage,
             totalCandidates: exported.items.length,
+            expectedCandidates: exported.run.expectedCandidates ?? exported.items.length,
+            answerKeyVersions: (exported.run.answerKeyVersions ?? null) as Prisma.InputJsonValue,
+            completenessVerified: exported.run.completenessVerified ?? true,
             overallMean: exported.run.overallMean,
             overallStdDev: exported.run.overallStdDev,
             status: 'STAGED',
@@ -182,6 +195,7 @@ export class ResultProjectionService {
       scope?: string;
       normalisationRunId?: string;
       publishAt?: string;
+      expectedCohortCount?: number;
     },
     correlationId: string,
   ) {
@@ -210,66 +224,200 @@ export class ResultProjectionService {
       );
     }
 
+    if (!run.completenessVerified || run.totalCandidates <= 0) {
+      throw new ResultDomainError(
+        409,
+        `Publication completeness check failed for scope ${run.scope} (candidates=${run.totalCandidates}, verified=${String(run.completenessVerified)})`,
+        { scope: run.scope, totalCandidates: run.totalCandidates, expectedCandidates: run.expectedCandidates },
+      );
+    }
+
+    if (run.expectedCandidates > 0 && run.totalCandidates !== run.expectedCandidates) {
+      throw new ResultDomainError(
+        409,
+        `Cohort completeness mismatch: staged ${run.totalCandidates} of ${run.expectedCandidates} expected candidates`,
+        { totalCandidates: run.totalCandidates, expectedCandidates: run.expectedCandidates },
+      );
+    }
+
+    if (
+      params.expectedCohortCount !== undefined &&
+      run.totalCandidates !== params.expectedCohortCount
+    ) {
+      throw new ResultDomainError(
+        409,
+        `Expected cohort size ${params.expectedCohortCount}, got ${run.totalCandidates}`,
+        { totalCandidates: run.totalCandidates, expectedCohortCount: params.expectedCohortCount },
+      );
+    }
+
     const isLiveNow = targetPublishAt.getTime() <= now.getTime();
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.resultPublicationRun.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.resultPublicationRun.update({
         where: { id: run.id },
         data: {
           publishAt: targetPublishAt,
-          status: isLiveNow ? 'PUBLISHED' : 'STAGED',
+          status: isLiveNow ? 'PUBLISHED' : 'SCHEDULED',
           publishedAt: isLiveNow ? now : null,
         },
       });
 
-      if (isLiveNow) {
-        const envelope = createEventEnvelope({
-          eventType: EVENT_TYPES.RESULT_PUBLISHED,
-          schemaVersion: 1,
-          correlationId,
-          occurredAt: now,
-          producer: 'result-service',
-          aggregateId: updated.id,
-          payload: {
-            publicationRunId: updated.id,
-            scope: updated.scope,
-            normalisationRunId: updated.normalisationRunId,
-            normalisationVersion: updated.normalisationVersion,
-            totalCandidates: updated.totalCandidates,
-            publishedAt: now.toISOString(),
-          },
-        });
-        await tx.outboxEvent.create({
-          data: {
-            id: envelope.eventId,
-            aggregateId: updated.id,
-            eventType: envelope.eventType,
-            schemaVersion: envelope.schemaVersion,
-            routingKey: EVENT_TYPES.RESULT_PUBLISHED,
-            payload: envelope as unknown as Prisma.InputJsonValue,
-            status: 'PENDING',
-          },
-        });
+      if (isLiveNow && run.status !== 'PUBLISHED') {
+        await this.enqueuePublishedOutbox(tx, saved, now, correlationId);
       }
 
-      return updated;
+      return saved;
     });
+
+    await this.cache?.del(`res:pub:${scope}:active`).catch(() => undefined);
+    await this.cache?.del(`res:merit:${updated.id}`).catch(() => undefined);
+    return updated;
+  }
+
+  private async enqueuePublishedOutbox(
+    tx: Prisma.TransactionClient,
+    run: {
+      id: string;
+      scope: string;
+      normalisationRunId: string;
+      normalisationVersion: number;
+      totalCandidates: number;
+    },
+    occurredAt: Date,
+    correlationId: string,
+  ) {
+    const envelope = createEventEnvelope({
+      eventType: EVENT_TYPES.RESULT_PUBLISHED,
+      schemaVersion: 1,
+      correlationId,
+      occurredAt,
+      producer: 'result-service',
+      aggregateId: run.id,
+      payload: {
+        publicationRunId: run.id,
+        scope: run.scope,
+        normalisationRunId: run.normalisationRunId,
+        normalisationVersion: run.normalisationVersion,
+        totalCandidates: run.totalCandidates,
+        publishedAt: occurredAt.toISOString(),
+      },
+    });
+    await tx.outboxEvent.create({
+      data: {
+        id: envelope.eventId,
+        aggregateId: run.id,
+        eventType: envelope.eventType,
+        schemaVersion: envelope.schemaVersion,
+        routingKey: EVENT_TYPES.RESULT_PUBLISHED,
+        payload: envelope as unknown as Prisma.InputJsonValue,
+        status: 'PENDING',
+      },
+    });
+  }
+
+  async publishDueScheduledRuns(correlationId = 'scheduled-publication-sweep') {
+    const now = await this.clock.now();
+    const dueRuns = await this.prisma.resultPublicationRun.findMany({
+      where: {
+        status: 'SCHEDULED',
+        publishAt: { lte: now },
+      },
+    });
+    const promoted: string[] = [];
+    for (const run of dueRuns) {
+      const activated = await this.prisma.$transaction(async (tx) => {
+        const res = await tx.resultPublicationRun.updateMany({
+          where: { id: run.id, status: 'SCHEDULED' },
+          data: { status: 'PUBLISHED', publishedAt: now },
+        });
+        if (res.count === 0) return false;
+        await this.enqueuePublishedOutbox(tx, run, now, correlationId);
+        return true;
+      });
+      if (activated) {
+        promoted.push(run.id);
+        await this.cache?.del(`res:pub:${run.scope}:active`).catch(() => undefined);
+        await this.cache?.del(`res:merit:${run.id}`).catch(() => undefined);
+      }
+    }
+    return promoted;
   }
 
   private async resolveActivePublishedRun(scope: string) {
     const now = await this.clock.now();
+    const cacheKey = `res:pub:${scope}:active`;
+    if (this.cache) {
+      const cachedRaw = await this.cache.get(cacheKey).catch(() => null);
+      if (cachedRaw) {
+        try {
+          const parsed = JSON.parse(cachedRaw) as {
+            id: string;
+            scope: string;
+            normalisationRunId: string;
+            normalisationVersion: number;
+            overallMean: number;
+            overallStdDev: number;
+            publishAt: string | null;
+            publishedAt: string | null;
+          };
+          const gateMs = parsed.publishAt
+            ? new Date(parsed.publishAt).getTime()
+            : parsed.publishedAt
+              ? new Date(parsed.publishedAt).getTime()
+              : Number.POSITIVE_INFINITY;
+          if (gateMs <= now.getTime()) {
+            return {
+              ...parsed,
+              publishAt: parsed.publishAt ? new Date(parsed.publishAt) : null,
+              publishedAt: parsed.publishedAt ? new Date(parsed.publishedAt) : null,
+            };
+          }
+        } catch {
+          // ignore malformed cache entry
+        }
+      }
+    }
+
     const candidateRuns = await this.prisma.resultPublicationRun.findMany({
       where: {
         scope,
+        status: { in: ['PUBLISHED', 'SCHEDULED'] },
         OR: [{ status: 'PUBLISHED' }, { publishAt: { lte: now } }],
       },
       orderBy: { normalisationVersion: 'desc' },
       take: 1,
     });
-    const run = candidateRuns[0];
+    let run = candidateRuns[0];
     if (!run) return null;
     if (run.publishAt && run.publishAt.getTime() > now.getTime()) {
       return null;
     }
+
+    if (run.status === 'SCHEDULED') {
+      await this.publishDueScheduledRuns('scheduled-read-activation');
+      const reloaded = await this.prisma.resultPublicationRun.findUnique({ where: { id: run.id } });
+      if (reloaded) run = reloaded;
+    }
+
+    if (this.cache) {
+      await this.cache
+        .set(
+          cacheKey,
+          JSON.stringify({
+            id: run.id,
+            scope: run.scope,
+            normalisationRunId: run.normalisationRunId,
+            normalisationVersion: run.normalisationVersion,
+            overallMean: run.overallMean,
+            overallStdDev: run.overallStdDev,
+            publishAt: run.publishAt ? run.publishAt.toISOString() : null,
+            publishedAt: run.publishedAt ? run.publishedAt.toISOString() : null,
+          }),
+          { EX: 300 },
+        )
+        .catch(() => undefined);
+    }
+
     return run;
   }
 
@@ -281,6 +429,7 @@ export class ResultProjectionService {
     const latestRecord = await this.prisma.candidateResultRecord.findFirst({
       where: { rollNumber },
       orderBy: { keyVersion: 'desc' },
+      select: { scope: true },
     });
     if (!latestRecord) {
       throw new ResultDomainError(404, 'No result record found for rollNumber');
@@ -291,14 +440,48 @@ export class ResultProjectionService {
       throw new ResultDomainError(403, 'Results have not been published yet');
     }
 
-    const record = await this.prisma.candidateResultRecord.findUnique({
-      where: {
-        publicationRunId_rollNumber: {
-          publicationRunId: publishedRun.id,
-          rollNumber,
+    const rollCacheKey = `res:roll:${publishedRun.id}:${rollNumber}`;
+    let record: {
+      rollNumber: string;
+      candidateId: string | null;
+      shiftCode: string;
+      meritRank: number;
+      rawMarks: number;
+      normalisedMarks: number;
+      wrongCount: number;
+      s3Bucket: string;
+      s3Key: string;
+      imageSha256: string;
+      answerKeyId: string;
+      keyVersion: number;
+      scoreDiff: unknown;
+    } | null = null;
+
+    if (this.cache) {
+      const cached = await this.cache.get(rollCacheKey).catch(() => null);
+      if (cached) {
+        try {
+          record = JSON.parse(cached) as typeof record;
+        } catch {
+          record = null;
+        }
+      }
+    }
+
+    if (!record) {
+      record = await this.prisma.candidateResultRecord.findUnique({
+        where: {
+          publicationRunId_rollNumber: {
+            publicationRunId: publishedRun.id,
+            rollNumber,
+          },
         },
-      },
-    });
+      });
+      if (record && this.cache) {
+        await this.cache.set(rollCacheKey, JSON.stringify(record), { EX: 300 }).catch(() => undefined);
+      }
+    }
+
     if (!record) {
       throw new ResultDomainError(404, 'Candidate result not present in published run');
     }
@@ -339,6 +522,18 @@ export class ResultProjectionService {
       throw new ResultDomainError(403, 'Results have not been published yet for this scope');
     }
 
+    const meritCacheKey = `res:merit:${publishedRun.id}`;
+    if (this.cache) {
+      const cached = await this.cache.get(meritCacheKey).catch(() => null);
+      if (cached) {
+        try {
+          return JSON.parse(cached) as Record<string, unknown>;
+        } catch {
+          // fallback to DB
+        }
+      }
+    }
+
     const rows = await this.prisma.candidateResultRecord.findMany({
       where: { publicationRunId: publishedRun.id },
       orderBy: { meritRank: 'asc' },
@@ -353,15 +548,22 @@ export class ResultProjectionService {
       },
     });
 
-    return {
+    const payload = {
       published: true,
       publicationRunId: publishedRun.id,
+      publishedAt: publishedRun.publishedAt ?? publishedRun.publishAt,
       scope: publishedRun.scope,
       normalisationVersion: publishedRun.normalisationVersion,
       overallMean: publishedRun.overallMean,
       overallStdDev: publishedRun.overallStdDev,
       items: rows,
     };
+
+    if (this.cache) {
+      await this.cache.set(meritCacheKey, JSON.stringify(payload), { EX: 300 }).catch(() => undefined);
+    }
+
+    return payload;
   }
 
   async listPublications(rawScope?: string) {

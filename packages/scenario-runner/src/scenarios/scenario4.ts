@@ -25,8 +25,7 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
     'x-test-control-token': ctx.testControlToken,
   };
 
-  try {
-    await jsonFetch(`${examBase}/api/v1/examination/centres`, {
+  await jsonFetch(`${examBase}/api/v1/examination/centres`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
       body: JSON.stringify({
@@ -240,12 +239,6 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
         qrRes.body.dob === undefined,
       detail: `pdfStatus=${pdfRes.status}, magic=${pdfMagic}, otherCandidateStatus=${forbiddenRes.status}, qrValid=${String(qrRes.body.valid)}`,
     });
-  } finally {
-    await jsonFetch(`${examBase}/internal/examination/reset`, {
-      method: 'POST',
-      headers: authHeaders,
-    }).catch(() => undefined);
-  }
 
   return {
     scenario: '4',

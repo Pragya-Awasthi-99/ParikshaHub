@@ -6,6 +6,7 @@ import {
   type Logger,
   type ReadinessCheck,
   requireAuthRoles,
+  requireTestControlAuth,
   resolveRequestAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
@@ -26,6 +27,7 @@ const publishSchema = z.object({
   scope: z.string().min(2).max(48).optional(),
   normalisationRunId: z.string().uuid().optional(),
   publishAt: z.string().datetime().optional(),
+  expectedCohortCount: z.number().int().positive().optional(),
 });
 
 function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
@@ -122,6 +124,15 @@ export function buildResultApp(deps: ResultAppDeps) {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const merit = await svc.getPublishedMerit(scope);
         res.json(merit);
+      }),
+    );
+
+    app.post(
+      '/internal/results/publish-due',
+      requireTestControlAuth(deps.testControls),
+      asyncRoute(async (_req, res) => {
+        const promoted = await svc.publishDueScheduledRuns(getCorrelationId() ?? 'unknown');
+        res.json({ promotedCount: promoted.length, promotedRunIds: promoted });
       }),
     );
   }

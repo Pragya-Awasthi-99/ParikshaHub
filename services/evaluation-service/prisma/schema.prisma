@@ -81,6 +81,9 @@ model AnswerSheet {
   s3Key                String             @unique @map("s3_key")
   byteSize             Int                @map("byte_size")
   ingestionStatus      String             @map("ingestion_status")
+  failureReason        String?            @map("failure_reason")
+  dlqRouted            Boolean            @default(false) @map("dlq_routed")
+  retryCount           Int                @default(0) @map("retry_count")
   omrResponses         Json?              @map("omr_responses")
   duplicateUploadCount Int                @default(0) @map("duplicate_upload_count")
   ingestedAt           DateTime?          @map("ingested_at")
@@ -149,9 +152,12 @@ model ScoringJob {
   keyVersion   Int          @map("key_version")
   stage        String
   status       String
-  totalSheets  Int          @default(0) @map("total_sheets")
-  scoredSheets Int          @default(0) @map("scored_sheets")
-  errorMessage String?      @map("error_message")
+  totalSheets    Int          @default(0) @map("total_sheets")
+  scoredSheets   Int          @default(0) @map("scored_sheets")
+  chunkSize      Int          @default(2000) @map("chunk_size")
+  checkpointRoll String?      @map("checkpoint_roll")
+  resumeCount    Int          @default(0) @map("resume_count")
+  errorMessage   String?      @map("error_message")
   startedAt    DateTime?    @map("started_at")
   completedAt  DateTime?    @map("completed_at")
   createdAt    DateTime     @default(now()) @map("created_at")
@@ -243,4 +249,26 @@ model NormalisedScore {
   @@unique([normalisationRunId, answerSheetId])
   @@index([scope, normalisationVersion, meritRank])
   @@map("normalised_scores")
+}
+
+model OperatorAlert {
+  id             String    @id @default(uuid()) @db.Uuid
+  severity       String    @default("HIGH")
+  alertType      String    @map("alert_type")
+  scope          String    @default("GLOBAL")
+  centreCode     String?   @map("centre_code")
+  shiftCode      String?   @map("shift_code")
+  batchSessionId String?   @db.Uuid @map("batch_session_id")
+  answerSheetId  String?   @db.Uuid @map("answer_sheet_id")
+  rollNumber     String?   @map("roll_number")
+  message        String
+  details        Json?
+  acknowledged   Boolean   @default(false)
+  acknowledgedBy String?   @map("acknowledged_by")
+  acknowledgedAt DateTime? @map("acknowledged_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([acknowledged, createdAt])
+  @@index([alertType, createdAt])
+  @@map("operator_alerts")
 }

@@ -4,6 +4,9 @@ import { runScenario2 } from './scenarios/scenario2';
 import { runScenario4 } from './scenarios/scenario4';
 import { runScenario7 } from './scenarios/scenario7';
 import { runScenario10 } from './scenarios/scenario10';
+import { runScenario11 } from './scenarios/scenario11';
+import { runScenario12 } from './scenarios/scenario12';
+import { runScenario16 } from './scenarios/scenario16';
 import { runSmokeScenario } from './scenarios/smoke';
 
 const REGISTRY: Record<string, ScenarioFn> = {
@@ -18,6 +21,12 @@ const REGISTRY: Record<string, ScenarioFn> = {
   'scenario-7': runScenario7,
   '10': runScenario10,
   'scenario-10': runScenario10,
+  '11': runScenario11,
+  'scenario-11': runScenario11,
+  '12': runScenario12,
+  'scenario-12': runScenario12,
+  '16': runScenario16,
+  'scenario-16': runScenario16,
 };
 
 function parseArgs(argv: string[]) {

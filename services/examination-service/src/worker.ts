@@ -25,6 +25,8 @@ import { createPrismaOutboxStore, prisma } from './db';
 const allocationRunRequestedPayloadSchema = z.object({
   allocationRunId: z.string().uuid(),
   incremental: z.boolean().optional(),
+  districtCodes: z.array(z.string()).optional(),
+  applicationIds: z.array(z.string().uuid()).optional(),
 });
 
 async function main() {
@@ -144,6 +146,10 @@ async function main() {
         payload.allocationRunId,
         envelope.correlationId,
         payload.incremental === true,
+        {
+          districtCodes: payload.districtCodes,
+          applicationIds: payload.applicationIds,
+        },
       );
       return;
     }

@@ -13,6 +13,8 @@ const envSchema = baseEnvSchema.extend({
   S3_BUCKET_SHEETS: z.string().default('parikshahub-sheets'),
   EXAMINATION_URL: z.string().url().default('http://examination-service:4002'),
   WORKER_PREFETCH: z.coerce.number().int().positive().default(10),
+  SCORING_CHUNK_SIZE: z.coerce.number().int().positive().default(2000),
+  SCORING_CHUNK_DELAY_MS: z.coerce.number().int().min(0).max(5000).default(0),
 });
 
 export function loadConfig() {

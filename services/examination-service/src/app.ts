@@ -127,8 +127,12 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
 
     app.get(
       '/api/v1/examination/capacity',
-      asyncRoute(async (_req, res) => {
-        const summary = await svc.getCapacitySummary();
+      asyncRoute(async (req, res) => {
+        const rawDistricts =
+          typeof req.query.districtCodes === 'string'
+            ? req.query.districtCodes.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined;
+        const summary = await svc.getCapacitySummary(rawDistricts);
         res.json(summary);
       }),
     );
@@ -137,7 +141,16 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       '/api/v1/examination/allocations/run',
       asyncRoute(async (req, res) => {
         const incremental = req.body?.incremental === true;
-        const run = await svc.requestAllocationRun(getCorrelationId() ?? 'unknown', incremental);
+        const districtCodes = Array.isArray(req.body?.districtCodes)
+          ? (req.body.districtCodes as unknown[]).filter((x): x is string => typeof x === 'string')
+          : undefined;
+        const applicationIds = Array.isArray(req.body?.applicationIds)
+          ? (req.body.applicationIds as unknown[]).filter((x): x is string => typeof x === 'string')
+          : undefined;
+        const run = await svc.requestAllocationRun(getCorrelationId() ?? 'unknown', incremental, {
+          districtCodes,
+          applicationIds,
+        });
         res.status(202).json(run);
       }),
     );

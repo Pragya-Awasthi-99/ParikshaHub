@@ -29,6 +29,11 @@ async function main() {
     clock,
     logger,
     new HttpEvaluationExporter(config.EVALUATION_URL, config.TEST_CONTROL_TOKEN),
+    {
+      get: (k) => redis.get(k),
+      set: (k, v, opt) => (opt?.EX ? redis.set(k, v, 'EX', opt.EX) : redis.set(k, v)),
+      del: (k) => redis.del(k),
+    },
   );
 
   await rabbit.ensureQueue({
@@ -64,6 +69,12 @@ async function main() {
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
+  const dueSweepTimer = setInterval(() => {
+    void resultService.publishDueScheduledRuns('scheduled-sweep').catch((err) => {
+      logger.warn({ err }, 'Scheduled publication sweep error');
+    });
+  }, 2000);
+
   const app = buildResultApp({
     logger,
     clock,
@@ -85,6 +96,7 @@ async function main() {
   });
 
   registerGracefulShutdown(logger, async () => {
+    clearInterval(dueSweepTimer);
     outboxRelay.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rabbit.close();

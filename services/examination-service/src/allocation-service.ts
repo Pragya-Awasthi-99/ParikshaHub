@@ -102,12 +102,15 @@ export class ExaminationAllocationService {
     });
   }
 
-  async getCapacitySummary() {
+  async getCapacitySummary(districtCodes?: string[]) {
+    const cleanDistricts = districtCodes?.map((d) => d.trim().toUpperCase()).filter(Boolean);
     const [shifts, eligibleCounts] = await Promise.all([
       this.prisma.centreShift.findMany({
+        where: cleanDistricts?.length ? { centre: { districtCode: { in: cleanDistricts } } } : undefined,
         include: { centre: true },
       }),
       this.prisma.eligibleApplicant.findMany({
+        where: cleanDistricts?.length ? { districtPref1: { in: cleanDistricts } } : undefined,
         select: {
           districtPref1: true,
           requiresGroundFloor: true,
@@ -311,8 +314,14 @@ export class ExaminationAllocationService {
     return { inserted: totalInserted };
   }
 
-  async requestAllocationRun(correlationId: string, incremental = false) {
+  async requestAllocationRun(
+    correlationId: string,
+    incremental = false,
+    cohort?: { districtCodes?: string[]; applicationIds?: string[] },
+  ) {
     const now = await this.clock.now();
+    const cleanDistricts = cohort?.districtCodes?.map((d) => d.trim().toUpperCase()).filter(Boolean);
+    const cleanAppIds = cohort?.applicationIds?.filter(Boolean);
 
     return this.prisma.$transaction(async (tx) => {
       const run = await tx.allocationRun.create({
@@ -331,6 +340,8 @@ export class ExaminationAllocationService {
         payload: {
           allocationRunId: run.id,
           incremental,
+          ...(cleanDistricts?.length ? { districtCodes: cleanDistricts } : {}),
+          ...(cleanAppIds?.length ? { applicationIds: cleanAppIds } : {}),
         },
       });
 
@@ -354,8 +365,12 @@ export class ExaminationAllocationService {
     allocationRunId: string,
     correlationId: string,
     incremental = false,
+    cohort?: { districtCodes?: string[]; applicationIds?: string[] },
   ) {
     const startedAt = await this.clock.now();
+    const cleanDistricts = cohort?.districtCodes?.map((d) => d.trim().toUpperCase()).filter(Boolean);
+    const cleanAppIds = cohort?.applicationIds?.filter(Boolean);
+    const hasCohortFilter = Boolean(cleanDistricts?.length || cleanAppIds?.length);
 
     await this.prisma.allocationRun.update({
       where: { id: allocationRunId },
@@ -369,12 +384,22 @@ export class ExaminationAllocationService {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260201)`;
 
           const rawShifts = await tx.centreShift.findMany({
-            where: { centre: { active: true } },
+            where: {
+              centre: {
+                active: true,
+                ...(cleanDistricts?.length ? { districtCode: { in: cleanDistricts } } : {}),
+              },
+            },
             include: { centre: true },
           });
 
           if (!incremental) {
             const rawApplicants = await tx.eligibleApplicant.findMany({
+              where: cleanAppIds?.length
+                ? { applicationId: { in: cleanAppIds } }
+                : cleanDistricts?.length
+                  ? { districtPref1: { in: cleanDistricts } }
+                  : undefined,
               orderBy: [{ submittedAt: 'asc' }, { applicationId: 'asc' }],
             });
 
@@ -402,12 +427,30 @@ export class ExaminationAllocationService {
 
             const computed = allocateSeatsDeterministically(engineApplicants, engineShifts);
 
-            // Rebuild seat_allocations & reset shift counters atomically for deterministic idempotent re-runs
-            await tx.$executeRaw`DELETE FROM seat_allocations`;
-            await tx.$executeRaw`
-              UPDATE centre_shifts
-              SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
-            `;
+            if (hasCohortFilter) {
+              // Scoped cohort rebuild: clear only allocations for this cohort without touching manual records
+              const targetAppIds = rawApplicants.map((a) => a.applicationId);
+              if (targetAppIds.length > 0) {
+                await tx.$executeRaw`
+                  DELETE FROM seat_allocations WHERE application_id = ANY(${targetAppIds}::uuid[])
+                `;
+              }
+              const scopedShiftIds = rawShifts.map((s) => s.id);
+              if (scopedShiftIds.length > 0) {
+                await tx.$executeRaw`
+                  UPDATE centre_shifts
+                  SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
+                  WHERE id = ANY(${scopedShiftIds}::uuid[])
+                `;
+              }
+            } else {
+              // Rebuild seat_allocations & reset shift counters atomically for deterministic idempotent re-runs
+              await tx.$executeRaw`DELETE FROM seat_allocations`;
+              await tx.$executeRaw`
+                UPDATE centre_shifts
+                SET allocated_count = 0, allocated_ground_floor = 0, allocated_scribe = 0, updated_at = NOW()
+              `;
+            }
 
             if (computed.shiftUsage.length > 0) {
               const sIds = computed.shiftUsage.map((u) => u.centreShiftId);

@@ -6,7 +6,7 @@ import {
   type Logger,
   type SheetIngestedPayload,
 } from '@parikshahub/shared';
-import { extractOmrFromSheetBytes } from './omr';
+import { extractOmrFromSheetBytes, validateImageStructure } from './omr';
 import { Prisma, type PrismaClient } from '../node_modules/.prisma-client';
 
 export class EvalDomainError extends Error {
@@ -16,6 +16,14 @@ export class EvalDomainError extends Error {
     public readonly details?: unknown,
   ) {
     super(message);
+  }
+}
+
+export class CorruptSheetError extends Error {
+  readonly permanent = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'CorruptSheetError';
   }
 }
 
@@ -557,8 +565,16 @@ export class SheetIngestionService {
     const imageBytes = await this.objectStore.getSheet(params.payload.s3Key);
     const verifiedSha = sha256Hex(imageBytes);
     const validMagic = isValidImageMagic(imageBytes);
+    const structure = validMagic
+      ? validateImageStructure(imageBytes)
+      : { valid: false, reason: 'Invalid image magic bytes (expected PNG or JPEG)' };
 
-    if (verifiedSha !== params.payload.imageSha256 || !validMagic) {
+    if (verifiedSha !== params.payload.imageSha256 || !validMagic || !structure.valid) {
+      const failureReason =
+        verifiedSha !== params.payload.imageSha256
+          ? `SHA-256 mismatch (expected ${params.payload.imageSha256.slice(0, 12)}, got ${verifiedSha.slice(0, 12)})`
+          : structure.reason ?? 'Corrupt or unreadable image header';
+
       this.logger.error(
         {
           answerSheetId: params.payload.answerSheetId,
@@ -566,29 +582,48 @@ export class SheetIngestionService {
           verifiedSha,
           expectedSha: params.payload.imageSha256,
           validMagic,
+          failureReason,
         },
-        'Answer sheet failed S3 integrity check',
+        'Corrupt answer sheet detected; isolating to DLQ and raising operator alert',
       );
+
       await this.prisma.$transaction(async (tx) => {
-        await tx.answerSheet.update({
+        const sheet = await tx.answerSheet.update({
           where: { id: params.payload.answerSheetId },
-          data: { ingestionStatus: 'CORRUPT' },
-        });
-        await tx.processedEvent.upsert({
-          where: {
-            eventId_consumerName: {
-              eventId: params.eventId,
-              consumerName: 'evaluation-ingestion-worker',
-            },
+          data: {
+            ingestionStatus: 'CORRUPT',
+            failureReason,
+            dlqRouted: true,
+            retryCount: { increment: 1 },
           },
-          update: {},
-          create: {
-            eventId: params.eventId,
-            consumerName: 'evaluation-ingestion-worker',
+        });
+
+        await tx.operatorAlert.create({
+          data: {
+            id: randomUUID(),
+            severity: 'HIGH',
+            alertType: 'CORRUPT_SHEET_ISOLATED',
+            scope: sheet.examScope,
+            centreCode: sheet.centreCode,
+            shiftCode: sheet.shiftCode,
+            batchSessionId: sheet.batchSessionId,
+            answerSheetId: sheet.id,
+            rollNumber: sheet.rollNumber,
+            message: `Corrupt sheet ${sheet.rollNumber} isolated to DLQ: ${failureReason}`,
+            details: {
+              dlq: 'q.eval.sheet-ingestion.dlq',
+              s3Key: sheet.s3Key,
+              expectedSha: params.payload.imageSha256,
+              verifiedSha,
+              validMagic,
+              failureReason,
+            } as Prisma.InputJsonValue,
           },
         });
       });
-      return { outcome: 'CORRUPT' as const };
+
+      // Permanent failure routes to q.eval.sheet-ingestion.dlq without blocking subsequent valid sheets
+      throw new CorruptSheetError(failureReason);
     }
 
     const now = await this.clock.now();
@@ -686,6 +721,9 @@ export class SheetIngestionService {
         s3Key: true,
         byteSize: true,
         ingestionStatus: true,
+        failureReason: true,
+        dlqRouted: true,
+        retryCount: true,
         duplicateUploadCount: true,
         ingestedAt: true,
         createdAt: true,
@@ -699,5 +737,125 @@ export class SheetIngestionService {
     });
     if (!sheet) throw new EvalDomainError(404, 'AnswerSheet not found for rollNumber');
     return sheet;
+  }
+
+  /**
+   * Test-only helper that injects a corrupt sheet image directly into S3 and RabbitMQ outbox
+   * (bypassing upload-time HTTP magic validation) to verify queue worker isolation & DLQ routing.
+   */
+  async enqueueCorruptSheetForQueueTest(
+    batchId: string,
+    input: UploadSheetInput,
+    correlationId: string,
+  ) {
+    const session = await this.prisma.uploadBatchSession.findUnique({
+      where: { id: batchId },
+    });
+    if (!session) throw new EvalDomainError(404, 'UploadBatchSession not found');
+
+    const rawBytes = Buffer.from(input.imageBase64, 'base64');
+    const actualSha = sha256Hex(rawBytes);
+    const resolvedMap = await this.rollResolver.resolveRolls([input.rollNumber]);
+    const resolved = resolvedMap.get(input.rollNumber);
+    if (!resolved) {
+      throw new EvalDomainError(404, `Roll number ${input.rollNumber} is not an active allocated candidate`);
+    }
+
+    const s3Key = `sheets/${resolved.centreCode}/${resolved.shiftCode}/${input.rollNumber}-${actualSha.slice(0, 12)}.bin`;
+    await this.objectStore.putSheet(s3Key, rawBytes, 'application/octet-stream');
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(async (tx) => {
+      const sheetId = randomUUID();
+      const sheet = await tx.answerSheet.create({
+        data: {
+          id: sheetId,
+          batchSessionId: batchId,
+          hubCode: session.hubCode,
+          examScope: session.examScope,
+          rollNumber: input.rollNumber,
+          applicationId: resolved.applicationId,
+          candidateId: resolved.candidateId,
+          candidateName: resolved.fullName ?? null,
+          candidateDob: resolved.dob ?? null,
+          centreCode: resolved.centreCode,
+          shiftCode: resolved.shiftCode,
+          sequenceNo: input.sequenceNo,
+          imageSha256: input.imageSha256,
+          s3Bucket: this.sheetBucket,
+          s3Key,
+          byteSize: rawBytes.length,
+          ingestionStatus: 'UPLOADED',
+        },
+      });
+
+      await tx.sheetUploadRecord.create({
+        data: {
+          batchSessionId: batchId,
+          rollNumber: input.rollNumber,
+          sequenceNo: input.sequenceNo,
+          imageSha256: input.imageSha256,
+          outcome: 'ACCEPTED',
+        },
+      });
+
+      const payload: SheetIngestedPayload = {
+        answerSheetId: sheet.id,
+        batchSessionId: batchId,
+        rollNumber: input.rollNumber,
+        s3Bucket: this.sheetBucket,
+        s3Key,
+        imageSha256: input.imageSha256,
+        centreCode: resolved.centreCode,
+        shiftCode: resolved.shiftCode,
+      };
+      const envelope = createEventEnvelope({
+        eventType: EVENT_TYPES.SHEET_INGESTED,
+        schemaVersion: 1,
+        correlationId,
+        occurredAt: now,
+        producer: 'evaluation-service',
+        aggregateId: sheet.id,
+        payload,
+      });
+      await tx.outboxEvent.create({
+        data: {
+          id: envelope.eventId,
+          aggregateId: sheet.id,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.SHEET_INGESTED,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      return { sheetId: sheet.id, s3Key, rollNumber: sheet.rollNumber };
+    });
+  }
+
+  async listOperatorAlerts(acknowledged?: boolean, scope?: string) {
+    return this.prisma.operatorAlert.findMany({
+      where: {
+        ...(acknowledged !== undefined ? { acknowledged } : {}),
+        ...(scope ? { scope: scope.trim().toUpperCase() } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
+  async acknowledgeOperatorAlert(alertId: string, acknowledgedBy: string) {
+    const existing = await this.prisma.operatorAlert.findUnique({ where: { id: alertId } });
+    if (!existing) throw new EvalDomainError(404, 'OperatorAlert not found');
+    const now = await this.clock.now();
+    return this.prisma.operatorAlert.update({
+      where: { id: alertId },
+      data: {
+        acknowledged: true,
+        acknowledgedBy,
+        acknowledgedAt: now,
+      },
+    });
   }
 }

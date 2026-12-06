@@ -63,6 +63,8 @@ const createAnswerKeySchema = z.object({
   stage: z.enum(['PROVISIONAL', 'REVISED']).default('PROVISIONAL'),
   revisionReason: z.string().max(300).optional(),
   questions: z.array(answerKeyQuestionSchema).length(150),
+  chunkSize: z.number().int().positive().optional(),
+  chunkDelayMs: z.number().int().min(0).max(5000).optional(),
 });
 
 const reviseAnswerKeySchema = z.object({
@@ -79,6 +81,8 @@ const reviseAnswerKeySchema = z.object({
     )
     .min(1)
     .max(150),
+  chunkSize: z.number().int().positive().optional(),
+  chunkDelayMs: z.number().int().min(0).max(5000).optional(),
 });
 
 function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
@@ -117,6 +121,12 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
   if (deps.ingestionService) {
     const svc = deps.ingestionService;
+    const staffAlertAuth = requireAuthRoles(
+      ['CONTROLLER', 'EVALUATOR', 'SCANNING_OPERATOR'],
+      jwtSecret,
+      deps.testControls,
+    );
+    const ingestInternalAuth = requireTestControlAuth(deps.testControls);
 
     app.post(
       '/api/v1/evaluation/batches/init',
@@ -228,6 +238,49 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
         res.json(sheet);
       }),
     );
+
+    app.get(
+      '/api/v1/evaluation/alerts',
+      staffAlertAuth,
+      asyncRoute(async (req, res) => {
+        const acknowledged =
+          req.query.acknowledged === 'true'
+            ? true
+            : req.query.acknowledged === 'false'
+              ? false
+              : undefined;
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const items = await svc.listOperatorAlerts(acknowledged, scope);
+        res.json({ count: items.length, items });
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/alerts/:alertId/acknowledge',
+      staffAlertAuth,
+      asyncRoute(async (req, res) => {
+        const updated = await svc.acknowledgeOperatorAlert(req.params.alertId!, 'authorised-operator');
+        res.json(updated);
+      }),
+    );
+
+    app.post(
+      '/internal/evaluation/batches/:batchId/corrupt-queue-inject',
+      ingestInternalAuth,
+      asyncRoute(async (req, res) => {
+        const parsed = uploadSheetSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await svc.enqueueCorruptSheetForQueueTest(
+          req.params.batchId!,
+          parsed.data,
+          getCorrelationId() ?? 'unknown',
+        );
+        res.status(201).json(out);
+      }),
+    );
   }
 
   if (deps.scoringService) {
@@ -296,6 +349,24 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const items = await scoring.listScoringJobs(scope);
         res.json({ count: items.length, items });
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/scoring-jobs/:jobId',
+      evalAuth,
+      asyncRoute(async (req, res) => {
+        const job = await scoring.getScoringJob(req.params.jobId!);
+        res.json(job);
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/scoring-jobs/:jobId/resume',
+      evalAuth,
+      asyncRoute(async (req, res) => {
+        const out = await scoring.resumeScoringJob(req.params.jobId!, getCorrelationId() ?? 'unknown');
+        res.json(out);
       }),
     );
 

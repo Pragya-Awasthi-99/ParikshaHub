@@ -77,4 +77,28 @@ describe('result-service foundation & publication guard', () => {
     expect(publishedRead.status).toBe(200);
     expect(publishedRead.body.published).toBe(true);
   });
+
+  it('requires test-control token on /internal/results/publish-due', async () => {
+    const logger = createLogger('result-service-test', 'error');
+    const mockSvc = {
+      publishDueScheduledRuns: vi.fn().mockResolvedValue(['pub-1']),
+    } as unknown as ResultProjectionService;
+
+    const app = buildResultApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: true, testControlToken: 'test-control-token-1234' },
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      resultService: mockSvc,
+    });
+
+    const unauth = await request(app).post('/internal/results/publish-due');
+    expect(unauth.status).toBe(401);
+
+    const ok = await request(app)
+      .post('/internal/results/publish-due')
+      .set('x-test-control-token', 'test-control-token-1234');
+    expect(ok.status).toBe(200);
+    expect(ok.body.promotedCount).toBe(1);
+  });
 });

@@ -26,6 +26,8 @@ export interface CreateAnswerKeyInput {
   stage: 'PROVISIONAL' | 'REVISED';
   revisionReason?: string;
   questions: AnswerKeyQuestion[];
+  chunkSize?: number;
+  chunkDelayMs?: number;
 }
 
 export interface ReviseAnswerKeyInput {
@@ -37,6 +39,8 @@ export interface ReviseAnswerKeyInput {
     correctOptions?: AnswerOption[];
     isDropped?: boolean;
   }>;
+  chunkSize?: number;
+  chunkDelayMs?: number;
 }
 
 function normalizeScope(scope?: string): string {
@@ -67,11 +71,18 @@ function validateFullKeyQuestions(questions: AnswerKeyQuestion[]) {
 }
 
 export class ScoringAndNormalisationService {
+  private readonly chunkSize: number;
+  private readonly chunkDelayMs: number;
+
   constructor(
     private readonly prisma: PrismaClient,
     private readonly clock: Clock,
     private readonly logger: Logger,
-  ) {}
+    options?: { chunkSize?: number; chunkDelayMs?: number },
+  ) {
+    this.chunkSize = Math.max(options?.chunkSize ?? 2000, 1);
+    this.chunkDelayMs = Math.max(options?.chunkDelayMs ?? 0, 0);
+  }
 
   async createAnswerKey(input: CreateAnswerKeyInput, correlationId: string) {
     const scope = normalizeScope(input.scope);
@@ -125,6 +136,7 @@ export class ScoringAndNormalisationService {
           status: 'QUEUED',
           totalSheets: pendingSheetCount,
           scoredSheets: 0,
+          chunkSize: input.chunkSize ?? this.chunkSize,
         },
       });
 
@@ -136,6 +148,8 @@ export class ScoringAndNormalisationService {
         stage: input.stage,
         revisionReason: answerKey.revisionReason,
         scoringJobId: job.id,
+        ...(input.chunkSize ? { chunkSize: input.chunkSize } : {}),
+        ...(input.chunkDelayMs !== undefined ? { chunkDelayMs: input.chunkDelayMs } : {}),
       };
 
       const envelope = createEventEnvelope({
@@ -206,6 +220,8 @@ export class ScoringAndNormalisationService {
         stage: 'REVISED',
         revisionReason: input.revisionReason,
         questions: baseQuestions,
+        chunkSize: input.chunkSize,
+        chunkDelayMs: input.chunkDelayMs,
       },
       correlationId,
     );
@@ -227,6 +243,41 @@ export class ScoringAndNormalisationService {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+  }
+
+  async getScoringJob(jobId: string) {
+    const job = await this.prisma.scoringJob.findUnique({ where: { id: jobId } });
+    if (!job) throw new EvalDomainError(404, 'ScoringJob not found');
+    return job;
+  }
+
+  async resumeScoringJob(jobId: string, correlationId: string) {
+    const job = await this.prisma.scoringJob.findUnique({ where: { id: jobId } });
+    if (!job) throw new EvalDomainError(404, 'ScoringJob not found');
+    const answerKey = await this.prisma.answerKey.findUnique({ where: { id: job.answerKeyId } });
+    if (!answerKey) throw new EvalDomainError(404, 'AnswerKey not found for ScoringJob');
+
+    return this.executeChunkedScoringJob({
+      answerKey,
+      jobId: job.id,
+      correlationId,
+      eventId: null,
+    });
+  }
+
+  async resumeIncompleteScoringJobs(correlationId: string) {
+    const stuck = await this.prisma.scoringJob.findMany({
+      where: { status: { in: ['RUNNING', 'QUEUED'] } },
+      orderBy: { createdAt: 'asc' },
+    });
+    for (const job of stuck) {
+      try {
+        await this.resumeScoringJob(job.id, correlationId);
+      } catch (err) {
+        this.logger.error({ err, jobId: job.id }, 'Failed recovering incomplete ScoringJob on startup');
+      }
+    }
+    return stuck.length;
   }
 
   async processScoringEvent(params: {
@@ -256,76 +307,140 @@ export class ScoringAndNormalisationService {
       throw new EvalDomainError(404, 'AnswerKey or ScoringJob not found for scoring event');
     }
 
-    const startedAt = await this.clock.now();
-    await this.prisma.scoringJob.update({
-      where: { id: job.id },
-      data: {
-        status: 'RUNNING',
-        startedAt: job.startedAt ?? startedAt,
-      },
+    return this.executeChunkedScoringJob({
+      answerKey,
+      jobId: job.id,
+      correlationId: params.correlationId,
+      eventId: params.eventId,
+      chunkSizeOverride: params.payload.chunkSize,
+      chunkDelayMsOverride: params.payload.chunkDelayMs,
     });
+  }
 
-    const keyQuestions = answerKey.questions as unknown as AnswerKeyQuestion[];
-    const sheets = await this.prisma.answerSheet.findMany({
+  private async executeChunkedScoringJob(params: {
+    answerKey: { id: string; scope: string; shiftCode: string; version: number; stage: string; questions: unknown };
+    jobId: string;
+    correlationId: string;
+    eventId: string | null;
+    chunkSizeOverride?: number;
+    chunkDelayMsOverride?: number;
+  }) {
+    const { answerKey } = params;
+    const job = await this.prisma.scoringJob.findUnique({ where: { id: params.jobId } });
+    if (!job) throw new EvalDomainError(404, 'ScoringJob not found');
+    const effectiveChunkSize = Math.max(
+      params.chunkSizeOverride ?? (job.chunkSize > 0 ? job.chunkSize : this.chunkSize),
+      1,
+    );
+    const effectiveDelayMs = Math.max(params.chunkDelayMsOverride ?? this.chunkDelayMs, 0);
+
+    const totalEligibleCount = await this.prisma.answerSheet.count({
       where: {
         examScope: answerKey.scope,
         shiftCode: answerKey.shiftCode,
         ingestionStatus: 'INGESTED',
       },
+    });
+
+    const isResume = Boolean(job.startedAt);
+    const startedAt = job.startedAt ?? (await this.clock.now());
+    await this.prisma.scoringJob.update({
+      where: { id: job.id },
+      data: {
+        status: 'RUNNING',
+        startedAt,
+        totalSheets: totalEligibleCount,
+        chunkSize: effectiveChunkSize,
+        ...(isResume ? { resumeCount: { increment: 1 } } : {}),
+      },
+    });
+
+    const keyQuestions = answerKey.questions as unknown as AnswerKeyQuestion[];
+    const remainingSheets = await this.prisma.answerSheet.findMany({
+      where: {
+        examScope: answerKey.scope,
+        shiftCode: answerKey.shiftCode,
+        ingestionStatus: 'INGESTED',
+        scores: { none: { answerKeyId: answerKey.id } },
+      },
       orderBy: { rollNumber: 'asc' },
     });
 
-    const recordsToCreate: Prisma.SheetScoreCreateManyInput[] = [];
-    for (const sheet of sheets) {
-      const rawResponses = Array.isArray(sheet.omrResponses)
-        ? (sheet.omrResponses as unknown as OmrChoice[])
-        : [];
-      if (rawResponses.length !== 150) {
-        this.logger.warn(
-          { rollNumber: sheet.rollNumber, len: rawResponses.length },
-          'Skipping sheet without 150 extracted OMR responses',
-        );
-        continue;
-      }
+    let newlyScored = 0;
+    for (let i = 0; i < remainingSheets.length; i += effectiveChunkSize) {
+      const slice = remainingSheets.slice(i, i + effectiveChunkSize);
+      const chunkRecords: Prisma.SheetScoreCreateManyInput[] = [];
+      let lastRollInChunk = job.checkpointRoll;
 
-      const scored = scoreSheetAgainstKey(rawResponses, keyQuestions);
-      recordsToCreate.push({
-        id: randomUUID(),
-        scoringJobId: job.id,
-        answerSheetId: sheet.id,
-        answerKeyId: answerKey.id,
-        scope: answerKey.scope,
-        shiftCode: answerKey.shiftCode,
-        rollNumber: sheet.rollNumber,
-        applicationId: sheet.applicationId,
-        candidateId: sheet.candidateId,
-        candidateDob: sheet.candidateDob,
-        keyVersion: answerKey.version,
-        stage: answerKey.stage,
-        correctCount: scored.correctCount,
-        wrongCount: scored.wrongCount,
-        blankCount: scored.blankCount,
-        droppedCount: scored.droppedCount,
-        rawMarks: scored.rawMarks,
-        questionBreakdown: scored.questionBreakdown as unknown as Prisma.InputJsonValue,
-        s3Bucket: sheet.s3Bucket,
-        s3Key: sheet.s3Key,
-        imageSha256: sheet.imageSha256,
-      });
-    }
+      for (const sheet of slice) {
+        lastRollInChunk = sheet.rollNumber;
+        const rawResponses = Array.isArray(sheet.omrResponses)
+          ? (sheet.omrResponses as unknown as OmrChoice[])
+          : [];
+        if (rawResponses.length !== 150) {
+          this.logger.warn(
+            { rollNumber: sheet.rollNumber, len: rawResponses.length },
+            'Skipping sheet without 150 extracted OMR responses',
+          );
+          continue;
+        }
 
-    const completedAt = await this.clock.now();
-
-    await this.prisma.$transaction(async (tx) => {
-      if (recordsToCreate.length > 0) {
-        // DB uniqueness on (answer_sheet_id, answer_key_id) & (answer_sheet_id, key_version) prevents duplicates
-        await tx.sheetScore.createMany({
-          data: recordsToCreate,
-          skipDuplicates: true,
+        const scored = scoreSheetAgainstKey(rawResponses, keyQuestions);
+        chunkRecords.push({
+          id: randomUUID(),
+          scoringJobId: job.id,
+          answerSheetId: sheet.id,
+          answerKeyId: answerKey.id,
+          scope: answerKey.scope,
+          shiftCode: answerKey.shiftCode,
+          rollNumber: sheet.rollNumber,
+          applicationId: sheet.applicationId,
+          candidateId: sheet.candidateId,
+          candidateDob: sheet.candidateDob,
+          keyVersion: answerKey.version,
+          stage: answerKey.stage,
+          correctCount: scored.correctCount,
+          wrongCount: scored.wrongCount,
+          blankCount: scored.blankCount,
+          droppedCount: scored.droppedCount,
+          rawMarks: scored.rawMarks,
+          questionBreakdown: scored.questionBreakdown as unknown as Prisma.InputJsonValue,
+          s3Bucket: sheet.s3Bucket,
+          s3Key: sheet.s3Key,
+          imageSha256: sheet.imageSha256,
         });
       }
 
-      const scoredCount = await tx.sheetScore.count({
+      newlyScored += chunkRecords.length;
+      await this.prisma.$transaction(async (tx) => {
+        if (chunkRecords.length > 0) {
+          // DB uniqueness on (answer_sheet_id, answer_key_id) & (answer_sheet_id, key_version) prevents duplicates
+          await tx.sheetScore.createMany({
+            data: chunkRecords,
+            skipDuplicates: true,
+          });
+        }
+        const scoredSoFar = await tx.sheetScore.count({
+          where: { answerKeyId: answerKey.id },
+        });
+        await tx.scoringJob.update({
+          where: { id: job.id },
+          data: {
+            scoredSheets: scoredSoFar,
+            totalSheets: totalEligibleCount,
+            checkpointRoll: lastRollInChunk,
+          },
+        });
+      });
+
+      if (effectiveDelayMs > 0 && i + effectiveChunkSize < remainingSheets.length) {
+        await new Promise((resolve) => setTimeout(resolve, effectiveDelayMs));
+      }
+    }
+
+    const completedAt = await this.clock.now();
+    await this.prisma.$transaction(async (tx) => {
+      const finalScoredCount = await tx.sheetScore.count({
         where: { answerKeyId: answerKey.id },
       });
 
@@ -333,25 +448,27 @@ export class ScoringAndNormalisationService {
         where: { id: job.id },
         data: {
           status: 'COMPLETED',
-          totalSheets: sheets.length,
-          scoredSheets: scoredCount,
+          totalSheets: totalEligibleCount,
+          scoredSheets: finalScoredCount,
           completedAt,
         },
       });
 
-      await tx.processedEvent.upsert({
-        where: {
-          eventId_consumerName: {
+      if (params.eventId) {
+        await tx.processedEvent.upsert({
+          where: {
+            eventId_consumerName: {
+              eventId: params.eventId,
+              consumerName: 'evaluation-scoring-worker',
+            },
+          },
+          update: {},
+          create: {
             eventId: params.eventId,
             consumerName: 'evaluation-scoring-worker',
           },
-        },
-        update: {},
-        create: {
-          eventId: params.eventId,
-          consumerName: 'evaluation-scoring-worker',
-        },
-      });
+        });
+      }
     });
 
     // Attempt automatic normalisation only if all shifts in scope are complete & aligned on stage
@@ -372,7 +489,7 @@ export class ScoringAndNormalisationService {
 
     return {
       outcome: 'SCORED' as const,
-      scoredSheets: recordsToCreate.length,
+      scoredSheets: newlyScored,
       autoNormalisedVersion,
     };
   }
@@ -799,7 +916,18 @@ export class ScoringAndNormalisationService {
       }),
     );
 
-    return { run, items };
+    const expectedCandidates = await this.prisma.answerSheet.count({
+      where: { examScope: run.scope },
+    });
+
+    return {
+      run: {
+        ...run,
+        expectedCandidates,
+        completenessVerified: run.totalSheets === expectedCandidates,
+      },
+      items,
+    };
   }
 
   async getEvaluationOverview(rawScope?: string) {

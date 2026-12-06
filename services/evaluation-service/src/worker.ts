@@ -47,7 +47,10 @@ async function main() {
     config.S3_BUCKET_SHEETS,
   );
 
-  const scoringService = new ScoringAndNormalisationService(prisma, clock, logger);
+  const scoringService = new ScoringAndNormalisationService(prisma, clock, logger, {
+    chunkSize: config.SCORING_CHUNK_SIZE,
+    chunkDelayMs: config.SCORING_CHUNK_DELAY_MS,
+  });
 
   await rabbit.ensureQueue({
     queue: QUEUES.EVAL_SHEET_INGESTION,
@@ -59,7 +62,12 @@ async function main() {
     routingKeys: [EVENT_TYPES.ANSWER_KEY_REVISED],
   });
 
-  await rabbit.consume(QUEUES.EVAL_SHEET_INGESTION, config.WORKER_PREFETCH, async (envelope) => {
+  await scoringService.resumeIncompleteScoringJobs('worker-startup-recovery');
+
+  await rabbit.consume(
+    QUEUES.EVAL_SHEET_INGESTION,
+    config.WORKER_PREFETCH,
+    async (envelope) => {
     if (envelope.eventType === EVENT_TYPES.SHEET_INGESTED) {
       const payload = sheetIngestedPayloadSchema.parse(envelope.payload);
       const res = await ingestionService.processIngestedSheetEvent({
@@ -90,7 +98,8 @@ async function main() {
         consumerName: 'evaluation-ingestion-worker',
       },
     });
-  });
+  },
+  { maxRetries: 2 });
 
   await rabbit.consume(QUEUES.EVAL_SCORING, config.WORKER_PREFETCH, async (envelope) => {
     if (envelope.eventType === EVENT_TYPES.ANSWER_KEY_REVISED) {

@@ -1,6 +1,6 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { extractOmrFromSheetBytes, type OmrChoice } from './omr';
+import { extractOmrFromSheetBytes, validateImageStructure, type OmrChoice } from './omr';
 import {
   type AnswerKeyQuestion,
   buildQuestionExplanations,
@@ -235,5 +235,18 @@ describe('Scenario 10 scoring, OMR grid, normalisation, and merit tie-breaking',
     const unsupported = extractOmrFromSheetBytes(arbitraryPng);
     expect(unsupported.method).toBe('unsupported-unreadable');
     expect(unsupported.responses).toBeNull();
+  });
+
+  it('distinguishes structurally corrupt PNG/random bytes from valid images for Scenario 16 DLQ isolation', () => {
+    const validPng = buildTestGridPng(Array<OmrChoice>(150).fill('A'));
+    expect(validateImageStructure(validPng).valid).toBe(true);
+
+    const truncatedPng = validPng.subarray(0, validPng.length - 12);
+    const truncRes = validateImageStructure(truncatedPng);
+    expect(truncRes.valid).toBe(false);
+    expect(truncRes.reason).toBeTruthy();
+
+    const randomGarbage = Buffer.from('corrupt-bytes-not-an-image');
+    expect(validateImageStructure(randomGarbage).valid).toBe(false);
   });
 });

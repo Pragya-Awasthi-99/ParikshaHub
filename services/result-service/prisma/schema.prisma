@@ -49,6 +49,9 @@ model ResultPublicationRun {
   normalisationVersion Int                     @map("normalisation_version")
   stage                String
   totalCandidates      Int                     @map("total_candidates")
+  expectedCandidates   Int                     @default(0) @map("expected_candidates")
+  answerKeyVersions    Json?                   @map("answer_key_versions")
+  completenessVerified Boolean                 @default(true) @map("completeness_verified")
   overallMean          Float                   @map("overall_mean")
   overallStdDev        Float                   @map("overall_std_dev")
   status               String

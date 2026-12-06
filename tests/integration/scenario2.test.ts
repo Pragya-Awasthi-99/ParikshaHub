@@ -42,30 +42,28 @@ async function waitForAllocationRun(runId: string, timeoutMs = 20_000) {
 }
 
 describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
-  it('propagates confirmed applications via events, enforces accessibility & capacity, and yields identical results under repeat and concurrent runs', async () => {
-    const tag = randomUUID().slice(0, 8);
-    const authHeaders = {
-      'content-type': 'application/json',
-      'x-test-control-token': TOKEN,
-    };
+  it('propagates confirmed applications via events, enforces accessibility & capacity, and yields identical results under repeat and concurrent runs without disturbing existing records', async () => {
+    const tag = randomUUID().slice(0, 6).toUpperCase();
+    const d1 = `D1S2-${tag}`;
+    const d2 = `D2S2-${tag}`;
+    const d3 = `D3S2-${tag}`;
+    const districtCodes = [d1, d2, d3];
 
-    // Reset exam_db test state for isolated deterministic verification
-    const resetRes = await fetch(`${EXAM_URL}/internal/examination/reset`, {
+    await fetch(`${APP_URL}/internal/clock/reset`, {
       method: 'POST',
-      headers: authHeaders,
+      headers: { 'x-test-control-token': TOKEN },
     });
-    expect(resetRes.status).toBe(200);
 
-    // 1. Create two centres:
-    // - D01-C1: 2 total seats, 1 ground-floor, 1 scribe
-    // - D02-C1: 1 total seat, 0 ground-floor, 0 scribe
+    // 1. Create two isolated centres in unique districts so manually created records remain untouched:
+    // - d1-INT: 2 total seats, 1 ground-floor, 1 scribe
+    // - d2-INT: 1 total seat, 0 ground-floor, 0 scribe
     const c1 = await fetch(`${EXAM_URL}/api/v1/examination/centres`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         code: `D01-INT-${tag}`,
         name: 'District 1 Centre',
-        districtCode: 'D01',
+        districtCode: d1,
         shifts: [
           {
             shiftCode: 'SHIFT_1',
@@ -85,7 +83,7 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
       body: JSON.stringify({
         code: `D02-INT-${tag}`,
         name: 'District 2 Centre',
-        districtCode: 'D02',
+        districtCode: d2,
         shifts: [
           {
             shiftCode: 'SHIFT_1',
@@ -102,10 +100,10 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
     // 2. Register and confirm 4 candidates end-to-end through application-service -> Outbox -> RabbitMQ -> examination-worker
     const createdApps: Array<{ id: string; label: string }> = [];
     const specs = [
-      { label: 'general-early', category: 'GENERAL', gf: false, scribe: false, p: ['D01', 'D02', 'D03'] },
-      { label: 'pwd-scribe', category: 'PWD', gf: true, scribe: true, p: ['D01', 'D02', 'D03'] },
-      { label: 'general-fallback', category: 'SC', gf: false, scribe: false, p: ['D01', 'D02', 'D03'] },
-      { label: 'pwd-overflow', category: 'PWD', gf: true, scribe: false, p: ['D01', 'D02', 'D03'] },
+      { label: 'general-early', category: 'GENERAL', gf: false, scribe: false, p: [d1, d2, d3] },
+      { label: 'pwd-scribe', category: 'PWD', gf: true, scribe: true, p: [d1, d2, d3] },
+      { label: 'general-fallback', category: 'SC', gf: false, scribe: false, p: [d1, d2, d3] },
+      { label: 'pwd-overflow', category: 'PWD', gf: true, scribe: false, p: [d1, d2, d3] },
     ] as const;
 
     for (let i = 0; i < specs.length; i += 1) {
@@ -151,8 +149,10 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
       await waitForEligibleApplicant(app.id);
     }
 
-    // 3. Verify capacity summary reports exact totals and insufficient global capacity (3 seats vs 4 applicants)
-    const capRes = await fetch(`${EXAM_URL}/api/v1/examination/capacity`);
+    // 3. Verify capacity summary reports exact totals and insufficient cohort capacity (3 seats vs 4 applicants)
+    const capRes = await fetch(
+      `${EXAM_URL}/api/v1/examination/capacity?districtCodes=${encodeURIComponent(districtCodes.join(','))}`,
+    );
     expect(capRes.status).toBe(200);
     const cap = (await capRes.json()) as {
       totals: { totalSeats: number; eligibleApplicants: number; groundFloorSeats: number; groundFloorDemand: number };
@@ -162,8 +162,16 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
     expect(cap.totals.eligibleApplicants).toBe(4);
     expect(cap.sufficientGlobalCapacity).toBe(false);
 
-    // 4. Trigger background allocation Run #1
-    const runReq1 = await fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, { method: 'POST' });
+    // 4. Trigger isolated cohort background allocation Run #1
+    const cohortPayload = JSON.stringify({
+      districtCodes,
+      applicationIds: createdApps.map((a) => a.id),
+    });
+    const runReq1 = await fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: cohortPayload,
+    });
     expect(runReq1.status).toBe(202);
     const run1Queued = (await runReq1.json()) as { id: string };
     const run1 = await waitForAllocationRun(run1Queued.id);
@@ -172,7 +180,7 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
     expect(run1.unallocatedCount).toBe(1);
     expect(run1.deterministicHash).toBeTruthy();
 
-    // Verify PwD+Scribe got D01, general-fallback got D02 (pref 2), and pwd-overflow is explicitly UNALLOCATED
+    // Verify PwD+Scribe got d1, general-fallback got d2 (pref 2), and pwd-overflow is explicitly UNALLOCATED
     const pwdAlloc = await waitForEligibleApplicant(createdApps[1]!.id);
     expect(pwdAlloc.allocation?.matchedPreference).toBe(1);
     const fallbackAlloc = await waitForEligibleApplicant(createdApps[2]!.id);
@@ -184,8 +192,16 @@ describe('Scenario 2: Deterministic seat allocation (live stack)', () => {
 
     // 5. Repeat allocation (including concurrent triggers) and verify identical deterministicHash
     const concurrentReqs = await Promise.all([
-      fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, { method: 'POST' }),
-      fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, { method: 'POST' }),
+      fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: cohortPayload,
+      }),
+      fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: cohortPayload,
+      }),
     ]);
     for (const r of concurrentReqs) {
       expect(r.status).toBe(202);

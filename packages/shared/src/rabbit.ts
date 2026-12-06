@@ -110,9 +110,11 @@ export class RabbitClient {
     queue: string,
     prefetch: number,
     handler: (envelope: EventEnvelope, raw: ConsumeMessage) => Promise<void>,
+    options?: { maxRetries?: number },
   ): Promise<string> {
     const ch = await this.connect();
     await ch.prefetch(prefetch);
+    const maxRetries = Math.max(options?.maxRetries ?? 0, 0);
 
     const { consumerTag } = await ch.consume(queue, async (msg) => {
       if (!msg) return;
@@ -127,17 +129,54 @@ export class RabbitClient {
         return;
       }
 
+      const headers = (msg.properties.headers ?? {}) as Record<string, unknown>;
+      const retryCount = Number(headers['x-retry-count'] ?? 0) || 0;
+
       await runWithCorrelationId(parsedEnvelope.correlationId, async () => {
         try {
           await handler(parsedEnvelope, msg);
           ch.ack(msg);
         } catch (err) {
+          const isPermanent =
+            typeof err === 'object' &&
+            err !== null &&
+            'permanent' in err &&
+            Boolean((err as { permanent?: unknown }).permanent);
+          const errMsg = err instanceof Error ? err.message : String(err);
+
+          if (!isPermanent && retryCount < maxRetries) {
+            const nextAttempt = retryCount + 1;
+            this.logger.warn(
+              {
+                queue,
+                eventId: parsedEnvelope.eventId,
+                attempt: nextAttempt,
+                maxRetries,
+                errMsg,
+              },
+              'Transient consumer failure; requeuing with bounded retry count',
+            );
+            ch.sendToQueue(queue, msg.content, {
+              ...msg.properties,
+              persistent: true,
+              headers: {
+                ...headers,
+                'x-retry-count': nextAttempt,
+                'x-last-error': errMsg.slice(0, 250),
+              },
+            });
+            ch.ack(msg);
+            return;
+          }
+
           this.logger.error(
             {
               err,
               queue,
               eventId: parsedEnvelope.eventId,
               eventType: parsedEnvelope.eventType,
+              retryCount,
+              isPermanent,
             },
             'Message processing failed; nacking to DLX',
           );

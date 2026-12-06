@@ -100,6 +100,8 @@ export const answerKeyRevisedPayloadSchema = z.object({
   stage: z.enum(['PROVISIONAL', 'REVISED']),
   revisionReason: z.string().nullable().optional(),
   scoringJobId: z.string().uuid(),
+  chunkSize: z.number().int().positive().optional(),
+  chunkDelayMs: z.number().int().min(0).max(5000).optional(),
 });
 
 export const scoringCompletedPayloadSchema = z.object({
