@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  AlertTriangle,
   Award,
+  Bell,
   Building2,
   ClipboardCheck,
   CreditCard,
@@ -51,6 +53,7 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
           { to: '/candidate?section=payment', label: 'Payment & Fee', icon: <Receipt size={18} /> },
           { to: '/candidate?section=admit-card', label: 'Seat & Admit Card', icon: <CreditCard size={18} /> },
           { to: '/candidate?section=results', label: 'Results & Marks', icon: <Award size={18} /> },
+          { to: '/candidate?section=objections', label: 'Objections & Alerts', icon: <Bell size={18} /> },
         ],
       },
     ];
@@ -66,6 +69,7 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
           { to: '/controller?tab=allocation', label: 'Seat Allocation', icon: <GitBranch size={18} /> },
           { to: '/controller?tab=admit-cards', label: 'Admit Cards', icon: <FileCheck2 size={18} /> },
           { to: '/controller?tab=payments', label: 'Payment Ledger', icon: <Receipt size={18} /> },
+          { to: '/controller?tab=notifications', label: 'Notifications & SLA', icon: <Bell size={18} /> },
         ],
       },
       {
@@ -99,6 +103,7 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
         { to: '/evaluation', label: 'Answer Keys (150-Q)', icon: <KeyRound size={18} />, matchExact: true },
         { to: '/evaluation?tab=scoring', label: 'Scoring & Normalisation', icon: <Award size={18} /> },
         { to: '/evaluation?tab=comparison', label: 'Marks Comparison', icon: <FileDiff size={18} /> },
+        { to: '/evaluation?tab=objections', label: 'Objections & Alerts', icon: <AlertTriangle size={18} /> },
         { to: '/evaluation?tab=publication', label: 'Result Publication', icon: <Send size={18} /> },
       ],
     },

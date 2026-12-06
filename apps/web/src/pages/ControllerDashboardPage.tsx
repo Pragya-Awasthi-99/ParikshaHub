@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Ban,
+  Bell,
   Building2,
   CreditCard,
   Download,
@@ -25,7 +27,7 @@ import {
   StatusBadge,
 } from '../components/UiPrimitives';
 
-type Tab = 'overview' | 'centres' | 'allocation' | 'admit-cards' | 'payments';
+type Tab = 'overview' | 'centres' | 'allocation' | 'admit-cards' | 'payments' | 'notifications';
 type ShiftCode = 'SHIFT_1' | 'SHIFT_2' | 'SHIFT_3';
 
 interface ShiftDraft {
@@ -205,7 +207,8 @@ export function ControllerDashboardPage() {
     rawTab === 'centres' ||
     rawTab === 'allocation' ||
     rawTab === 'admit-cards' ||
-    rawTab === 'payments'
+    rawTab === 'payments' ||
+    rawTab === 'notifications'
       ? rawTab
       : 'overview';
 
@@ -248,6 +251,52 @@ export function ControllerDashboardPage() {
   const [incrementalAlloc, setIncrementalAlloc] = useState(true);
   const [confirmGenOpen, setConfirmGenOpen] = useState(false);
 
+  // Batch B & C: Centre cancellation + priority regeneration + notifications SLA ledger
+  const [cancellations, setCancellations] = useState<
+    Array<{
+      id: string;
+      centreCode: string;
+      reason: string;
+      affectedCount: number;
+      reallocatedCount: number;
+      unallocatedCount: number;
+      reissuedCardsCount: number;
+      completedAt: string | null;
+    }>
+  >([]);
+  const [cancelTargetCode, setCancelTargetCode] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState('Structural inspection / emergency relocation');
+
+  const [notifySummary, setNotifySummary] = useState<{
+    uniqueRecipients: number;
+    smsSentUnconfirmed: number;
+    smsDelivered: number;
+    smsFailedFallback: number;
+    whatsappDelivered: number;
+    capacityAnalysis?: {
+      configuredSmsRateLimitPerSec: number;
+      fullScaleCandidates: number;
+      theoreticalMinHoursAtLimit: number;
+      singleProviderSlaFeasible: boolean;
+      requiredAggregateThroughputPerSecFor30Min: number;
+      mitigationStrategy: string;
+    };
+  } | null>(null);
+  const [notifyItems, setNotifyItems] = useState<
+    Array<{
+      id: string;
+      candidateId: string;
+      eventType: string;
+      channel: string;
+      recipientPhone: string;
+      status: string;
+      sentAt: string | null;
+      confirmedAt: string | null;
+    }>
+  >([]);
+  const [notifyTotal, setNotifyTotal] = useState(0);
+  const [notifyPage, setNotifyPage] = useState(1);
+
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
@@ -255,18 +304,22 @@ export function ControllerDashboardPage() {
   const loadCore = useCallback(async () => {
     if (user?.role !== 'CONTROLLER') return;
     try {
-      const [sum, ov, cList, rList, bList] = await Promise.all([
+      const [sum, ov, cList, rList, bList, canList] = await Promise.all([
         apiJson<AppSummary>('/api/v1/applications/summary'),
         apiJson<ExamOverview>('/api/v1/examination/overview'),
         apiJson<{ items: CentreItem[] }>('/api/v1/examination/centres'),
         apiJson<{ items: AllocationRunItem[] }>('/api/v1/examination/allocations/runs'),
         apiJson<{ items: AdmitCardBatch[] }>('/api/v1/examination/admit-cards/batches'),
+        apiJson<{ items: typeof cancellations }>('/api/v1/examination/cancellations').catch(() => ({
+          items: [],
+        })),
       ]);
       setAppSummary(sum);
       setExamOverview(ov);
       setCentres(cList.items);
       setRuns(rList.items);
       setBatches(bList.items);
+      setCancellations(canList.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading controller state');
     }
@@ -305,6 +358,19 @@ export function ControllerDashboardPage() {
     setPayTotal(data.totalCount);
   }, [user?.role, payPage, paySearch]);
 
+  const loadNotifications = useCallback(async () => {
+    if (user?.role !== 'CONTROLLER') return;
+    const [sum, del] = await Promise.all([
+      apiJson<typeof notifySummary>('/api/v1/notifications/summary'),
+      apiJson<{ items: typeof notifyItems; totalCount: number }>(
+        `/api/v1/notifications/deliveries?limit=15&page=${notifyPage}`,
+      ),
+    ]);
+    setNotifySummary(sum);
+    setNotifyItems(del.items);
+    setNotifyTotal(del.totalCount);
+  }, [user?.role, notifyPage]);
+
   useEffect(() => {
     void loadCore();
   }, [loadCore]);
@@ -320,6 +386,58 @@ export function ControllerDashboardPage() {
   useEffect(() => {
     if (tab === 'payments') void loadPayments();
   }, [tab, loadPayments]);
+
+  useEffect(() => {
+    if (tab === 'notifications') void loadNotifications();
+  }, [tab, loadNotifications]);
+
+  async function handleCancelCentre() {
+    if (!cancelTargetCode) return;
+    setError('');
+    setMsg('');
+    setBusy(true);
+    try {
+      const res = await apiJson<{
+        reallocatedCount: number;
+        unallocatedCount: number;
+        reissuedCardsCount: number;
+      }>(`/api/v1/examination/centres/${encodeURIComponent(cancelTargetCode)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: cancelReason.trim() || 'Centre emergency closure',
+        }),
+      });
+      setCancelTargetCode(null);
+      setMsg(
+        `Centre ${cancelTargetCode} cancelled cleanly: ${res.reallocatedCount} reallocated, ${res.reissuedCardsCount} replacement admit cards queued, ${res.unallocatedCount} unallocated.`,
+      );
+      await loadCore();
+      if (tab === 'admit-cards') await loadAdmitCards();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Centre cancellation failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePriorityRegenerateCard(applicationId: string, rollNumber: string) {
+    setError('');
+    setMsg('');
+    setBusy(true);
+    try {
+      await apiJson(`/api/v1/examination/admit-cards/regenerate/${applicationId}`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Controller priority regeneration' }),
+      });
+      setMsg(`Urgent priority-9 admit card regeneration queued for ${rollNumber}.`);
+      await new Promise((r) => setTimeout(r, 400));
+      await loadAdmitCards();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Priority regeneration failed');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function updateShiftDraft(code: ShiftCode, patch: Partial<ShiftDraft>) {
     setShiftDrafts((prev) => prev.map((s) => (s.shiftCode === code ? { ...s, ...patch } : s)));
@@ -473,6 +591,7 @@ export function ControllerDashboardPage() {
             if (tab === 'allocation') void loadAllocations();
             if (tab === 'admit-cards') void loadAdmitCards();
             if (tab === 'payments') void loadPayments();
+            if (tab === 'notifications') void loadNotifications();
           }}
         >
           <RefreshCw size={15} /> Refresh Data
@@ -488,6 +607,7 @@ export function ControllerDashboardPage() {
           { id: 'allocation', label: 'Seat Allocation', icon: <GitBranch size={15} /> },
           { id: 'admit-cards', label: 'Admit Cards', icon: <CreditCard size={15} /> },
           { id: 'payments', label: 'Payment Ledger', icon: <Receipt size={15} /> },
+          { id: 'notifications', label: 'Notifications & SLA', icon: <Bell size={15} /> },
         ]}
       />
 
@@ -692,6 +812,7 @@ export function ControllerDashboardPage() {
                       <th>Centre Name</th>
                       <th>District</th>
                       <th>Shift Schedule &amp; Capacity</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -707,6 +828,16 @@ export function ControllerDashboardPage() {
                             </div>
                           ))}
                         </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="ph-btn ph-btn-sm ph-btn-danger"
+                            disabled={busy}
+                            onClick={() => setCancelTargetCode(c.code)}
+                          >
+                            <Ban size={13} /> Cancel Centre
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -714,6 +845,38 @@ export function ControllerDashboardPage() {
               </div>
             )}
           </section>
+
+          {cancellations.length > 0 && (
+            <section className="ph-card">
+              <h2 className="ph-h2">Centre Cancellation &amp; Reallocation History (Scenario 3)</h2>
+              <div className="ph-table-wrap">
+                <table className="ph-table">
+                  <thead>
+                    <tr>
+                      <th>Cancelled Centre</th>
+                      <th>Reason</th>
+                      <th>Affected</th>
+                      <th>Reallocated</th>
+                      <th>Reissued Cards</th>
+                      <th>Completed (IST)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cancellations.map((run) => (
+                      <tr key={run.id}>
+                        <td className="ph-mono">{run.centreCode}</td>
+                        <td>{run.reason}</td>
+                        <td>{run.affectedCount}</td>
+                        <td><StatusBadge tone="success">{run.reallocatedCount}</StatusBadge></td>
+                        <td>{run.reissuedCardsCount}</td>
+                        <td>{formatIst(run.completedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </>
       )}
 
@@ -943,6 +1106,14 @@ export function ControllerDashboardPage() {
                         <Link to={`/verify/${encodeURIComponent(card.qrToken)}`} className="ph-btn ph-btn-sm">
                           <QrCode size={13} /> Verify
                         </Link>
+                        <button
+                          type="button"
+                          className="ph-btn ph-btn-sm"
+                          disabled={busy}
+                          onClick={() => void handlePriorityRegenerateCard(card.applicationId, card.rollNumber)}
+                        >
+                          <RefreshCw size={13} /> Priority Regenerate
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1021,6 +1192,91 @@ export function ControllerDashboardPage() {
           <PaginationBar page={payPage} limit={15} totalCount={payTotal} onPageChange={setPayPage} />
         </section>
       )}
+
+      {tab === 'notifications' && (
+        <>
+          <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
+            <StatCard
+              label="Unique Recipients"
+              value={notifySummary?.uniqueRecipients ?? 0}
+              hint="Deduplicated via UNIQUE ledger"
+            />
+            <StatCard
+              label="SMS Delivered"
+              value={notifySummary?.smsDelivered ?? 0}
+              hint={`Pending receipt: ${notifySummary?.smsSentUnconfirmed ?? 0}`}
+            />
+            <StatCard
+              label="Silent Drops Detected"
+              value={notifySummary?.smsFailedFallback ?? 0}
+              hint="Escalated to WhatsApp automatically"
+            />
+            <StatCard
+              label="WhatsApp Delivered"
+              value={notifySummary?.whatsappDelivered ?? 0}
+              hint="Zero duplicates to SMS-confirmed users"
+            />
+          </div>
+
+          {notifySummary?.capacityAnalysis && (
+            <AlertBanner tone="warning" title="900,000-Candidate SLA & Vendor Rate Limit Analysis (Scenario 13)">
+              Configured SMS rate limit: <strong>{notifySummary.capacityAnalysis.configuredSmsRateLimitPerSec} msg/sec</strong>{' '}
+              → 900,000 candidates require <strong>{notifySummary.capacityAnalysis.theoreticalMinHoursAtLimit} hours</strong>{' '}
+              (&gt;30 min SLA; requires {notifySummary.capacityAnalysis.requiredAggregateThroughputPerSecFor30Min} msg/sec).{' '}
+              {notifySummary.capacityAnalysis.mitigationStrategy}
+            </AlertBanner>
+          )}
+
+          <section className="ph-card">
+            <h2 className="ph-h2">Notification Delivery Audit Ledger</h2>
+            {notifyItems.length === 0 ? (
+              <EmptyState title="No Notifications Dispatched" description="Admit card issuance, centre cancellation, and result publication dispatches appear here." />
+            ) : (
+              <div className="ph-table-wrap">
+                <table className="ph-table">
+                  <thead>
+                    <tr>
+                      <th>Event Type</th>
+                      <th>Channel</th>
+                      <th>Candidate ID</th>
+                      <th>Phone</th>
+                      <th>Status</th>
+                      <th>Confirmed (IST)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {notifyItems.map((n) => (
+                      <tr key={n.id}>
+                        <td className="ph-mono">{n.eventType}</td>
+                        <td><StatusBadge tone="info">{n.channel}</StatusBadge></td>
+                        <td className="ph-mono">{n.candidateId.slice(0, 12)}</td>
+                        <td className="ph-mono">{n.recipientPhone}</td>
+                        <td>
+                          <StatusBadge tone={n.status === 'DELIVERED' ? 'success' : n.status === 'FAILED_FALLBACK' ? 'warning' : 'neutral'}>
+                            {n.status}
+                          </StatusBadge>
+                        </td>
+                        <td>{formatIst(n.confirmedAt ?? n.sentAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <PaginationBar page={notifyPage} limit={15} totalCount={notifyTotal} onPageChange={setNotifyPage} />
+          </section>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(cancelTargetCode)}
+        title={`Cancel Centre ${cancelTargetCode ?? ''}?`}
+        message="Cancel this centre, reallocate only its affected candidates into reserve centres preserving ground-floor/scribe capacity, invalidate old QR codes, reissue cards, and send single cancellation notifications?"
+        confirmLabel="Cancel Centre & Reallocate"
+        busy={busy}
+        onCancel={() => setCancelTargetCode(null)}
+        onConfirm={() => void handleCancelCentre()}
+      />
 
       <ConfirmDialog
         open={confirmAllocOpen}

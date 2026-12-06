@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   FileDiff,
@@ -20,7 +21,7 @@ import {
   StatusBadge,
 } from '../components/UiPrimitives';
 
-type EvalTab = 'keys' | 'scoring' | 'comparison' | 'publication';
+type EvalTab = 'keys' | 'scoring' | 'comparison' | 'objections' | 'publication';
 type Opt = 'A' | 'B' | 'C' | 'D';
 
 interface QuestionDraft {
@@ -159,7 +160,12 @@ export function EvaluationDashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab');
   const tab: EvalTab =
-    rawTab === 'scoring' || rawTab === 'comparison' || rawTab === 'publication' ? rawTab : 'keys';
+    rawTab === 'scoring' ||
+    rawTab === 'comparison' ||
+    rawTab === 'objections' ||
+    rawTab === 'publication'
+      ? rawTab
+      : 'keys';
 
   function setTab(next: EvalTab) {
     setSearchParams(next === 'keys' ? {} : { tab: next });
@@ -186,6 +192,36 @@ export function EvaluationDashboardPage() {
   const [diffRoll, setDiffRoll] = useState('');
   const [scoreDiff, setScoreDiff] = useState<ScoreDiffResponse | null>(null);
   const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
+  const [publishAtInput, setPublishAtInput] = useState('');
+  const [expectedCohortInput, setExpectedCohortInput] = useState('');
+
+  // Batch A & C: Corrupt sheet alerts & Answer key objections
+  const [alerts, setAlerts] = useState<
+    Array<{
+      id: string;
+      severity: string;
+      alertType: string;
+      rollNumber: string | null;
+      message: string;
+      acknowledged: boolean;
+      createdAt: string;
+    }>
+  >([]);
+  const [objections, setObjections] = useState<
+    Array<{
+      id: string;
+      rollNumber: string;
+      shiftCode: string;
+      questionNo: number;
+      proposedAnswer: string;
+      rationale: string;
+      status: string;
+      paymentStatus: string;
+      feeInr: number;
+      refundGatewayId: string | null;
+      createdAt: string;
+    }>
+  >([]);
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -195,18 +231,26 @@ export function EvaluationDashboardPage() {
     if (user?.role !== 'EVALUATOR') return;
     try {
       const qScope = encodeURIComponent(scope.trim().toUpperCase() || 'GLOBAL');
-      const [ov, ak, sj, nr, pub] = await Promise.all([
+      const [ov, ak, sj, nr, pub, al, obj] = await Promise.all([
         apiJson<EvalOverview>(`/api/v1/evaluation/overview?scope=${qScope}`),
         apiJson<{ items: AnswerKeyRecord[] }>(`/api/v1/evaluation/answer-keys?scope=${qScope}`),
         apiJson<{ items: ScoringJobRecord[] }>(`/api/v1/evaluation/scoring-jobs?scope=${qScope}`),
         apiJson<{ items: NormalisationRunRecord[] }>(`/api/v1/evaluation/normalisation/runs?scope=${qScope}`),
         apiJson<{ items: PublicationRunRecord[] }>(`/api/v1/results/publications?scope=${qScope}`),
+        apiJson<{ items: typeof alerts }>(`/api/v1/evaluation/alerts?scope=${qScope}`).catch(() => ({
+          items: [],
+        })),
+        apiJson<{ items: typeof objections }>(
+          `/api/v1/evaluation/objections?scope=${qScope}&limit=25`,
+        ).catch(() => ({ items: [] })),
       ]);
       setOverview(ov);
       setKeys(ak.items);
       setJobs(sj.items);
       setNormRuns(nr.items);
       setPublications(pub.items);
+      setAlerts(al.items);
+      setObjections(obj.items);
 
       if (nr.items.length > 0) {
         const preview = await apiJson<{ items: MeritPreviewItem[] }>(
@@ -362,18 +406,95 @@ export function EvaluationDashboardPage() {
     setMsg('');
     setBusy(true);
     try {
+      const payload: { scope: string; publishAt?: string; expectedCohortCount?: number } = {
+        scope: scope.trim().toUpperCase(),
+      };
+      if (publishAtInput.trim()) {
+        payload.publishAt = new Date(publishAtInput.trim()).toISOString();
+      }
+      if (expectedCohortInput.trim()) {
+        payload.expectedCohortCount = Number(expectedCohortInput.trim());
+      }
       const res = await apiJson<PublicationRunRecord>('/api/v1/results/publications/publish', {
         method: 'POST',
-        body: JSON.stringify({ scope: scope.trim().toUpperCase() }),
+        body: JSON.stringify(payload),
       });
       setConfirmPublishOpen(false);
-      setMsg(`Results published (Normalisation v${res.normalisationVersion}, status=${res.status}).`);
+      setMsg(
+        `Results ${res.status === 'SCHEDULED' ? 'scheduled' : 'published'} (Normalisation v${res.normalisationVersion}, status=${res.status}).`,
+      );
       await loadState();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Publication blocked by release gate');
     } finally {
       setBusy(false);
       setConfirmPublishOpen(false);
+    }
+  }
+
+  async function handleAcknowledgeAlert(alertId: string) {
+    setError('');
+    setMsg('');
+    setBusy(true);
+    try {
+      await apiJson(`/api/v1/evaluation/alerts/${alertId}/acknowledge`, { method: 'POST' });
+      setMsg('Corrupt sheet operator alert acknowledged.');
+      await loadState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed acknowledging alert');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResolveObjection(objectionId: string, decision: 'UPHELD' | 'REJECTED') {
+    setError('');
+    setMsg('');
+    setBusy(true);
+    try {
+      await apiJson(`/api/v1/evaluation/objections/${objectionId}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({
+          decision,
+          resolutionNote:
+            decision === 'UPHELD'
+              ? 'Upheld by evaluation panel; ₹100 refund queued.'
+              : 'Rejected against verified answer key reference.',
+        }),
+      });
+      setMsg(`Objection ${decision.toLowerCase()}.`);
+      await loadState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed resolving objection');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyUpheldToRevisedKey() {
+    setError('');
+    setMsg('');
+    setBusy(true);
+    try {
+      const res = await apiJson<{ appliedObjectionCount: number; answerKey: { version: number } }>(
+        '/api/v1/evaluation/answer-keys/revise-from-upheld',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            scope: scope.trim().toUpperCase(),
+            shiftCode,
+            revisionReason: `Applied upheld objections for ${shiftCode}`,
+          }),
+        },
+      );
+      setMsg(
+        `Applied ${res.appliedObjectionCount} upheld objection(s) into Revised Answer Key v${res.answerKey.version}; re-scoring queued.`,
+      );
+      await loadState();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed revising answer key from upheld objections');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -437,6 +558,7 @@ export function EvaluationDashboardPage() {
           { id: 'keys', label: '150-Q Answer Keys', icon: <KeyRound size={15} /> },
           { id: 'scoring', label: 'Scoring & Normalisation', icon: <Award size={15} /> },
           { id: 'comparison', label: 'Marks Comparison', icon: <FileDiff size={15} /> },
+          { id: 'objections', label: 'Objections & Alerts', icon: <AlertTriangle size={15} /> },
           { id: 'publication', label: 'Result Publication', icon: <Send size={15} /> },
         ]}
       />
@@ -736,6 +858,137 @@ export function EvaluationDashboardPage() {
             </section>
           )}
 
+          {tab === 'objections' && (
+            <>
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <h2 className="ph-h2" style={{ margin: 0 }}>Corrupt OMR Operator Alerts (Scenario 16)</h2>
+                    <p style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+                      Corrupted sheets isolated via dead-letter queue without blocking healthy batch ingestion.
+                    </p>
+                  </div>
+                  <StatusBadge tone={alerts.some((a) => !a.acknowledged) ? 'error' : 'success'}>
+                    Unacknowledged: {alerts.filter((a) => !a.acknowledged).length}
+                  </StatusBadge>
+                </div>
+                {alerts.length === 0 ? (
+                  <EmptyState title="No Corrupt Sheet Alerts" description="Corrupted OMR images or unresolved queue alerts will surface here for operator acknowledgement." />
+                ) : (
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <thead>
+                        <tr>
+                          <th>Type</th>
+                          <th>Roll No</th>
+                          <th>Details</th>
+                          <th>Status</th>
+                          <th>Raised (IST)</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {alerts.map((al) => (
+                          <tr key={al.id}>
+                            <td className="ph-mono">{al.alertType}</td>
+                            <td className="ph-mono">{al.rollNumber ?? '—'}</td>
+                            <td style={{ fontSize: '0.82rem' }}>{al.message}</td>
+                            <td>
+                              <StatusBadge tone={al.acknowledged ? 'success' : 'error'}>
+                                {al.acknowledged ? 'ACKNOWLEDGED' : 'PENDING'}
+                              </StatusBadge>
+                            </td>
+                            <td>{formatIst(al.createdAt)}</td>
+                            <td>
+                              {!al.acknowledged && (
+                                <button type="button" className="ph-btn ph-btn-sm" disabled={busy} onClick={() => void handleAcknowledgeAlert(al.id)}>
+                                  Acknowledge
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <h2 className="ph-h2" style={{ margin: 0 }}>Answer Key Objections Review (Scenario 9)</h2>
+                    <p style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+                      Upholding a paid objection automatically triggers a single ₹100 gateway refund and can be applied into a revised key.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary ph-btn-sm"
+                    disabled={busy || !objections.some((o) => o.status === 'UPHELD')}
+                    onClick={() => void handleApplyUpheldToRevisedKey()}
+                  >
+                    <RefreshCw size={14} /> Apply Upheld ({shiftCode}) to Revised Key
+                  </button>
+                </div>
+
+                {objections.length === 0 ? (
+                  <EmptyState title="No Candidate Objections" description="Submitted answer key objections for the selected scope appear here." />
+                ) : (
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <thead>
+                        <tr>
+                          <th>Roll / Shift</th>
+                          <th>Q# / Proposed</th>
+                          <th>Rationale</th>
+                          <th>Payment</th>
+                          <th>Status</th>
+                          <th>Decision</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {objections.map((o) => (
+                          <tr key={o.id}>
+                            <td className="ph-mono">
+                              {o.rollNumber} ({o.shiftCode})
+                            </td>
+                            <td>
+                              <strong>Q{o.questionNo}</strong> → <span className="ph-mono">{o.proposedAnswer}</span>
+                            </td>
+                            <td style={{ fontSize: '0.82rem' }}>{o.rationale}</td>
+                            <td>
+                              <StatusBadge tone={o.paymentStatus === 'REFUNDED' ? 'success' : o.paymentStatus === 'PAID' ? 'info' : 'warning'}>
+                                {o.paymentStatus}
+                              </StatusBadge>
+                            </td>
+                            <td>
+                              <StatusBadge tone={o.status === 'UPHELD' || o.status === 'APPLIED_TO_KEY' ? 'success' : o.status === 'REJECTED' ? 'error' : 'neutral'}>
+                                {o.status}
+                              </StatusBadge>
+                            </td>
+                            <td style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                              {o.status === 'SUBMITTED' && o.paymentStatus === 'PAID' && (
+                                <>
+                                  <button type="button" className="ph-btn ph-btn-sm ph-btn-primary" disabled={busy} onClick={() => void handleResolveObjection(o.id, 'UPHELD')}>
+                                    Uphold
+                                  </button>
+                                  <button type="button" className="ph-btn ph-btn-sm" disabled={busy} onClick={() => void handleResolveObjection(o.id, 'REJECTED')}>
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
           {tab === 'publication' && (
             <section className="ph-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -750,19 +1003,43 @@ export function EvaluationDashboardPage() {
                 </StatusBadge>
               </div>
 
-              <div className="ph-panel-beige" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-                <div>
-                  <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
-                  Current Latest Stage in <span className="ph-mono">{scope}</span>: <strong>{lifecycleStage}</strong>
+              <div className="ph-panel-beige" style={{ display: 'grid', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div>
+                    <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+                    Current Latest Stage in <span className="ph-mono">{scope}</span>: <strong>{lifecycleStage}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary"
+                    disabled={busy || publications.length === 0}
+                    onClick={() => setConfirmPublishOpen(true)}
+                  >
+                    <Send size={15} /> {publishAtInput ? 'Schedule Final Publication' : 'Publish Revised Results Now'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="ph-btn ph-btn-primary"
-                  disabled={busy || publications.length === 0}
-                  onClick={() => setConfirmPublishOpen(true)}
-                >
-                  <Send size={15} /> Publish Revised Results Now
-                </button>
+                <div className="ph-grid ph-grid-2" style={{ gap: '0.75rem' }}>
+                  <label className="ph-field">
+                    <span className="ph-label">Scheduled Release Time (Optional — Scenario 12)</span>
+                    <input
+                      className="ph-input"
+                      type="datetime-local"
+                      value={publishAtInput}
+                      onChange={(e) => setPublishAtInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="ph-field">
+                    <span className="ph-label">Expected Cohort Size Check (Optional Completeness Guard)</span>
+                    <input
+                      className="ph-input"
+                      type="number"
+                      min={1}
+                      placeholder="Leave blank to publish staged cohort"
+                      value={expectedCohortInput}
+                      onChange={(e) => setExpectedCohortInput(e.target.value)}
+                    />
+                  </label>
+                </div>
               </div>
 
               <h3 className="ph-h3">Result Service Publication Runs</h3>

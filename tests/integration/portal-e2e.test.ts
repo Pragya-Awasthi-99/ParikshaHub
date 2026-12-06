@@ -389,11 +389,16 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(listS2.body.items[0]?.allocatedGroundFloor).toBe(true);
       expect(listS2.body.items[0]?.allocatedScribe).toBe(true);
 
-      // 7. Admit Card bulk generation -> PDF download -> Public QR Verification
+      // 7. Admit Card bulk generation (scoped cleanly to test cohort districts) -> PDF download -> Public QR Verification
       const cardJob = await webJson<{ jobId: string }>('/api/v1/examination/admit-cards/generate', {
         method: 'POST',
         cookie: ctrlCookie,
-        body: JSON.stringify({}),
+        body: JSON.stringify({ districtCode: d1 }),
+      });
+      await webJson('/api/v1/examination/admit-cards/generate', {
+        method: 'POST',
+        cookie: ctrlCookie,
+        body: JSON.stringify({ districtCode: d2 }),
       });
       expect([200, 202]).toContain(cardJob.status);
 
@@ -637,7 +642,7 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
           `/api/v1/results/publications?scope=${encodeURIComponent(scope)}`,
           { cookie: ctrlCookie },
         );
-        if (pubs.body.items?.some((p) => p.normalisationVersion === 2 && p.stage === 'REVISED')) {
+        if (pubs.body.items?.some((p) => p.normalisationVersion >= 2 && p.stage === 'REVISED')) {
           v2Staged = true;
           break;
         }

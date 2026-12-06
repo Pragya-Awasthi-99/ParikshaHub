@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Bell,
   CheckCircle2,
   CreditCard,
   Download,
   ExternalLink,
   FileText,
+  MessageSquareWarning,
   QrCode,
   RefreshCw,
   Upload,
@@ -195,6 +197,38 @@ export function CandidatePortalPage() {
   const [infoMsg, setInfoMsg] = useState('');
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
 
+  // Batch C: Answer key objections (₹100) + candidate notification deliveries
+  const [objections, setObjections] = useState<
+    Array<{
+      id: string;
+      scope: string;
+      shiftCode: string;
+      questionNo: number;
+      proposedAnswer: string;
+      status: string;
+      paymentStatus: string;
+      feeInr: number;
+      refundGatewayId: string | null;
+      resolutionNote: string | null;
+      createdAt: string;
+    }>
+  >([]);
+  const [objScope, setObjScope] = useState('GLOBAL');
+  const [objQuestionNo, setObjQuestionNo] = useState(1);
+  const [objProposedAnswer, setObjProposedAnswer] = useState<'A' | 'B' | 'C' | 'D'>('B');
+  const [objRationale, setObjRationale] = useState('');
+  const [notifications, setNotifications] = useState<
+    Array<{
+      id: string;
+      eventType: string;
+      channel: string;
+      status: string;
+      messageBody: string;
+      sentAt: string | null;
+      confirmedAt: string | null;
+    }>
+  >([]);
+
   useEffect(() => {
     if (user?.role !== 'CANDIDATE') return;
     apiJson<{ items: Array<{ districtCode: string }> }>('/api/v1/examination/centres')
@@ -261,7 +295,77 @@ export function CandidatePortalPage() {
       setPublishedResult(null);
       setResultStatusMsg('Awaiting seat allocation and examination.');
     }
+
+    try {
+      const [objRes, notifRes] = await Promise.all([
+        apiJson<{ items: typeof objections }>('/api/v1/evaluation/objections?limit=25').catch(() => ({
+          items: [],
+        })),
+        apiJson<{ items: typeof notifications }>('/api/v1/notifications/deliveries?limit=25').catch(
+          () => ({ items: [] }),
+        ),
+      ]);
+      setObjections(objRes.items);
+      setNotifications(notifRes.items);
+    } catch {
+      setObjections([]);
+      setNotifications([]);
+    }
   }, [candidate?.application?.id]);
+
+  async function handleSubmitAndPayObjection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!allocData?.allocation?.rollNumber) return;
+    setError('');
+    setInfoMsg('');
+    setBusy(true);
+    try {
+      const created = await apiJson<{ objection: { id: string } }>('/api/v1/evaluation/objections', {
+        method: 'POST',
+        body: JSON.stringify({
+          scope: objScope.trim().toUpperCase() || 'GLOBAL',
+          shiftCode: allocData.allocation.centreShift.shiftCode,
+          rollNumber: allocData.allocation.rollNumber,
+          questionNo: Number(objQuestionNo),
+          proposedAnswer: objProposedAnswer,
+          rationale: objRationale.trim(),
+        }),
+      });
+      await apiJson(`/api/v1/payments/objections/${created.objection.id}/pay`, {
+        method: 'POST',
+        headers: { 'idempotency-key': `web-obj-${created.objection.id}` },
+        body: JSON.stringify({}),
+      });
+      setObjRationale('');
+      setInfoMsg(`Objection Q${objQuestionNo} submitted and ₹100 fee captured.`);
+      await new Promise((r) => setTimeout(r, 350));
+      await loadCandidateLifecycle();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Objection submission or fee payment failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePayExistingObjection(objectionId: string) {
+    setError('');
+    setInfoMsg('');
+    setBusy(true);
+    try {
+      await apiJson(`/api/v1/payments/objections/${objectionId}/pay`, {
+        method: 'POST',
+        headers: { 'idempotency-key': `web-obj-${objectionId}` },
+        body: JSON.stringify({}),
+      });
+      setInfoMsg('₹100 objection fee payment confirmed.');
+      await new Promise((r) => setTimeout(r, 350));
+      await loadCandidateLifecycle();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Objection payment failed');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     void loadCandidateLifecycle();
@@ -951,6 +1055,167 @@ export function CandidatePortalPage() {
               </>
             )}
           </section>
+          )}
+
+          {/* Answer Key Objections (₹100) & Candidate Notification Alerts */}
+          {(sectionParam === 'all' ||
+            sectionParam === 'overview' ||
+            sectionParam === 'objections' ||
+            sectionParam === 'results') && (
+            <div className="ph-grid ph-grid-2">
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h2 className="ph-h2" style={{ margin: 0 }}>
+                    <MessageSquareWarning size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+                    Answer Key Objections (₹100 / Question)
+                  </h2>
+                  <StatusBadge tone="info">Refunded Automatically If Upheld</StatusBadge>
+                </div>
+
+                {!allocData?.allocation ? (
+                  <AlertBanner tone="info">
+                    Seat allocation and roll number are required before raising question objections.
+                  </AlertBanner>
+                ) : (
+                  <form onSubmit={(e) => void handleSubmitAndPayObjection(e)} style={{ display: 'grid', gap: '0.65rem', marginBottom: '1rem' }}>
+                    <div className="ph-grid ph-grid-3" style={{ gap: '0.5rem' }}>
+                      <label className="ph-field">
+                        <span className="ph-label">Exam Scope</span>
+                        <input className="ph-input" value={objScope} onChange={(e) => setObjScope(e.target.value)} required />
+                      </label>
+                      <label className="ph-field">
+                        <span className="ph-label">Question No (1–150)</span>
+                        <input
+                          className="ph-input"
+                          type="number"
+                          min={1}
+                          max={150}
+                          value={objQuestionNo}
+                          onChange={(e) => setObjQuestionNo(Number(e.target.value))}
+                          required
+                        />
+                      </label>
+                      <label className="ph-field">
+                        <span className="ph-label">Proposed Key</span>
+                        <select
+                          className="ph-select"
+                          value={objProposedAnswer}
+                          onChange={(e) => setObjProposedAnswer(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                        >
+                          <option value="A">Option A</option>
+                          <option value="B">Option B</option>
+                          <option value="C">Option C</option>
+                          <option value="D">Option D</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="ph-field">
+                      <span className="ph-label">Academic / Evidence Rationale</span>
+                      <input
+                        className="ph-input"
+                        value={objRationale}
+                        onChange={(e) => setObjRationale(e.target.value)}
+                        placeholder="Cite textbook reference or step calculation..."
+                        minLength={3}
+                        required
+                      />
+                    </label>
+                    <div>
+                      <button type="submit" className="ph-btn ph-btn-primary ph-btn-sm" disabled={busy}>
+                        Submit Objection &amp; Pay ₹100
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {objections.length > 0 && (
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <thead>
+                        <tr>
+                          <th>Question</th>
+                          <th>Payment</th>
+                          <th>Status</th>
+                          <th>Refund / Note</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {objections.map((o) => (
+                          <tr key={o.id}>
+                            <td>
+                              <strong>Q{o.questionNo}</strong> ({o.shiftCode}) → <span className="ph-mono">{o.proposedAnswer}</span>
+                            </td>
+                            <td>
+                              <StatusBadge tone={o.paymentStatus === 'REFUNDED' ? 'success' : o.paymentStatus === 'PAID' ? 'info' : 'warning'}>
+                                {o.paymentStatus} (₹{o.feeInr})
+                              </StatusBadge>
+                            </td>
+                            <td>
+                              <StatusBadge tone={o.status === 'UPHELD' || o.status === 'APPLIED_TO_KEY' ? 'success' : o.status === 'REJECTED' ? 'error' : 'neutral'}>
+                                {o.status}
+                              </StatusBadge>
+                            </td>
+                            <td style={{ fontSize: '0.78rem' }}>
+                              {o.paymentStatus === 'UNPAID' ? (
+                                <button type="button" className="ph-btn ph-btn-sm" disabled={busy} onClick={() => void handlePayExistingObjection(o.id)}>
+                                  Pay ₹100
+                                </button>
+                              ) : o.refundGatewayId ? (
+                                <span className="ph-mono">Refund: {o.refundGatewayId}</span>
+                              ) : (
+                                o.resolutionNote ?? 'Pending review'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                  <h2 className="ph-h2" style={{ margin: 0 }}>
+                    <Bell size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+                    Official Notifications Feed
+                  </h2>
+                  <StatusBadge tone="neutral">{notifications.length} dispatches</StatusBadge>
+                </div>
+                {notifications.length === 0 ? (
+                  <AlertBanner tone="info">
+                    Admit card, centre reallocation, and result publication alerts appear here once dispatched.
+                  </AlertBanner>
+                ) : (
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <thead>
+                        <tr>
+                          <th>Channel</th>
+                          <th>Message</th>
+                          <th>Status</th>
+                          <th>Time (IST)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {notifications.map((n) => (
+                          <tr key={n.id}>
+                            <td><StatusBadge tone="info">{n.channel}</StatusBadge></td>
+                            <td style={{ fontSize: '0.8rem' }}>{n.messageBody}</td>
+                            <td>
+                              <StatusBadge tone={n.status === 'DELIVERED' ? 'success' : n.status === 'FAILED_FALLBACK' ? 'warning' : 'neutral'}>
+                                {n.status}
+                              </StatusBadge>
+                            </td>
+                            <td style={{ fontSize: '0.78rem' }}>{formatIst(n.confirmedAt ?? n.sentAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
           )}
         </>
       ) : (
