@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
   type ApplicationPaymentConfirmedPayload,
+  type CentreCancelledPayload,
   type Clock,
   createEventEnvelope,
   EVENT_TYPES,
   type Logger,
+  PRIORITY_LEVELS,
 } from '@parikshahub/shared';
 import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
 import { allocateSeatsDeterministically, type AllocatorApplicant, type AllocatorShift } from './allocator';
@@ -928,6 +930,409 @@ export class ExaminationAllocationService {
       applicant,
       allocation,
     };
+  }
+
+  async listCancellationRuns() {
+    return this.prisma.centreCancellationRun.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+  }
+
+  /**
+   * Cancels an active exam centre and reallocates ONLY candidates allocated to it
+   * across remaining active centres/shifts without disturbing unaffected candidates.
+   */
+  async cancelCentreAndReallocate(
+    params: { centreIdOrCode: string; reason: string; targetDistrictCodes?: string[] },
+    correlationId: string,
+  ) {
+    const now = await this.clock.now();
+    const cleanRef = params.centreIdOrCode.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
+    const cleanDistricts = params.targetDistrictCodes
+      ?.map((d) => d.trim().toUpperCase())
+      .filter(Boolean);
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260201)`;
+
+        const centre = await tx.examCentre.findFirst({
+          where: isUuid ? { id: cleanRef } : { code: cleanRef.toUpperCase() },
+          include: { shifts: true },
+        });
+        if (!centre) {
+          throw new ExamDomainError(404, `ExamCentre "${cleanRef}" not found`);
+        }
+        if (!centre.active) {
+          throw new ExamDomainError(409, `ExamCentre ${centre.code} is already cancelled`);
+        }
+
+        await tx.examCentre.update({
+          where: { id: centre.id },
+          data: {
+            active: false,
+            cancelledAt: now,
+            cancellationReason: params.reason.trim(),
+          },
+        });
+
+        const affectedAllocations = await tx.seatAllocation.findMany({
+          where: {
+            status: 'ACTIVE',
+            centreShift: { centreId: centre.id },
+          },
+          include: {
+            centreShift: true,
+          },
+        });
+
+        // Reset vacated shift occupancy on the cancelled centre
+        if (centre.shifts.length > 0) {
+          await tx.centreShift.updateMany({
+            where: { centreId: centre.id },
+            data: {
+              allocatedCount: 0,
+              allocatedGroundFloor: 0,
+              allocatedScribe: 0,
+            },
+          });
+        }
+
+        const cancellationRunId = randomUUID();
+        if (affectedAllocations.length === 0) {
+          const runRecord = await tx.centreCancellationRun.create({
+            data: {
+              id: cancellationRunId,
+              centreId: centre.id,
+              centreCode: centre.code,
+              reason: params.reason.trim(),
+              affectedCount: 0,
+              reallocatedCount: 0,
+              unallocatedCount: 0,
+              reissuedCardsCount: 0,
+              completedAt: now,
+            },
+          });
+          return {
+            cancellationRun: runRecord,
+            reallocatedCount: 0,
+            unallocatedCount: 0,
+            reissuedCardsCount: 0,
+          };
+        }
+
+        const affectedAppIds = affectedAllocations.map((a) => a.applicationId);
+        const affectedApplicants = await tx.eligibleApplicant.findMany({
+          where: { applicationId: { in: affectedAppIds } },
+          orderBy: [{ submittedAt: 'asc' }, { applicationId: 'asc' }],
+        });
+
+        const remainingShiftsRaw = await tx.centreShift.findMany({
+          where: {
+            centre: {
+              active: true,
+              id: { not: centre.id },
+              ...(cleanDistricts?.length ? { districtCode: { in: cleanDistricts } } : {}),
+            },
+          },
+          include: { centre: true },
+        });
+
+        const maxSeatRows =
+          remainingShiftsRaw.length > 0
+            ? await tx.$queryRaw<Array<{ centre_shift_id: string; max_seat: number | null }>>`
+                SELECT centre_shift_id, MAX(seat_number)::int AS max_seat
+                FROM seat_allocations
+                WHERE centre_shift_id = ANY(${remainingShiftsRaw.map((s) => s.id)}::uuid[])
+                GROUP BY centre_shift_id
+              `
+            : [];
+        const maxSeatByShift = new Map(maxSeatRows.map((r) => [r.centre_shift_id, r.max_seat ?? 0]));
+
+        const remainingEngineShifts: AllocatorShift[] = remainingShiftsRaw.map((s) => ({
+          centreShiftId: s.id,
+          centreCode: s.centre.code,
+          districtCode: s.centre.districtCode,
+          shiftCode: s.shiftCode,
+          totalSeats: Math.max(0, s.totalSeats - s.allocatedCount),
+          groundFloorSeats: Math.max(0, s.groundFloorSeats - s.allocatedGroundFloor),
+          scribeSeats: Math.max(0, s.scribeSeats - s.allocatedScribe),
+        }));
+
+        const affectedEngineApplicants: AllocatorApplicant[] = affectedApplicants.map((a) => ({
+          applicationId: a.applicationId,
+          applicationNumber: a.applicationNumber,
+          candidateId: a.candidateId,
+          districtPref1: a.districtPref1,
+          districtPref2: a.districtPref2,
+          districtPref3: a.districtPref3,
+          requiresGroundFloor: a.requiresGroundFloor,
+          requiresScribe: a.requiresScribe,
+          submittedAtMs: a.submittedAt.getTime(),
+        }));
+
+        const computed = allocateSeatsDeterministically(affectedEngineApplicants, remainingEngineShifts);
+        const reallocRun = await tx.allocationRun.create({
+          data: {
+            status: 'COMPLETED',
+            totalApplicants: affectedApplicants.length,
+            allocatedCount: computed.allocations.length,
+            unallocatedCount: computed.unallocated.length,
+            deterministicHash: computed.deterministicHash,
+            durationMs: computed.durationMs,
+            startedAt: now,
+            completedAt: now,
+          },
+        });
+
+        const shiftMeta = new Map(remainingShiftsRaw.map((s) => [s.id, s]));
+        const oldAllocByApp = new Map(affectedAllocations.map((a) => [a.applicationId, a]));
+
+        for (const usage of computed.shiftUsage) {
+          if (usage.allocatedCount === 0) continue;
+          await tx.centreShift.update({
+            where: { id: usage.centreShiftId },
+            data: {
+              allocatedCount: { increment: usage.allocatedCount },
+              allocatedGroundFloor: { increment: usage.allocatedGroundFloor },
+              allocatedScribe: { increment: usage.allocatedScribe },
+            },
+          });
+        }
+
+        // Invalidate ALL previous admit cards for affected candidates before creating new reissues
+        const reallocatedAppIds = computed.allocations.map((a) => a.applicationId);
+        const unallocatedAppIds = computed.unallocated.map((u) => u.applicationId);
+        if (reallocatedAppIds.length > 0) {
+          await tx.admitCard.updateMany({
+            where: {
+              applicationId: { in: reallocatedAppIds },
+              status: { in: ['PENDING', 'ISSUED'] },
+            },
+            data: { status: 'REPLACED', updatedAt: now },
+          });
+        }
+        if (unallocatedAppIds.length > 0) {
+          await tx.admitCard.updateMany({
+            where: {
+              applicationId: { in: unallocatedAppIds },
+              status: { in: ['PENDING', 'ISSUED'] },
+            },
+            data: { status: 'WITHDRAWN', updatedAt: now },
+          });
+        }
+
+        const existingCardMaxRows = await tx.$queryRaw<
+          Array<{ application_id: string; max_version: number | null }>
+        >`
+          SELECT application_id, MAX(card_version)::int AS max_version
+          FROM admit_cards
+          WHERE application_id = ANY(${affectedAppIds}::uuid[])
+          GROUP BY application_id
+        `;
+        const maxVersionByApp = new Map(
+          existingCardMaxRows.map((r) => [r.application_id, r.max_version ?? 0]),
+        );
+
+        const reissueBatchId = randomUUID();
+        if (computed.allocations.length > 0) {
+          await tx.admitCardBatchRun.create({
+            data: {
+              id: reissueBatchId,
+              allocationRunId: reallocRun.id,
+              batchType: 'CENTRE_REISSUE',
+              status: 'PROCESSING',
+              totalCards: computed.allocations.length,
+              startedAt: now,
+            },
+          });
+        }
+
+        const notificationItems: CentreCancelledPayload['notifications'] = [];
+        const admitCardsToCreate: Prisma.AdmitCardCreateManyInput[] = [];
+        const outboxToCreate: Prisma.OutboxEventCreateManyInput[] = [];
+
+        const reallocShiftIds: string[] = [];
+        const reallocSeats: number[] = [];
+        const reallocPrefs: number[] = [];
+        const reallocRolls: string[] = [];
+        const reallocAppIdList: string[] = [];
+
+        for (const a of computed.allocations) {
+          const meta = shiftMeta.get(a.centreShiftId)!;
+          const prev = oldAllocByApp.get(a.applicationId)!;
+          const realSeatNum = (maxSeatByShift.get(a.centreShiftId) ?? 0) + a.seatNumber;
+          const shiftDigits = meta.shiftCode.replace(/\D/g, '') || '1';
+          const realRoll = `PH26-${meta.centre.code}-S${shiftDigits}-${String(realSeatNum).padStart(4, '0')}`;
+
+          reallocAppIdList.push(a.applicationId);
+          reallocShiftIds.push(a.centreShiftId);
+          reallocSeats.push(realSeatNum);
+          reallocPrefs.push(a.matchedPreference);
+          reallocRolls.push(realRoll);
+
+          const hadCard = (maxVersionByApp.get(a.applicationId) ?? 0) > 0;
+          const newCardVersion = (maxVersionByApp.get(a.applicationId) ?? 0) + 1;
+          const cardId = randomUUID();
+          admitCardsToCreate.push({
+            id: cardId,
+            batchRunId: reissueBatchId,
+            applicationId: a.applicationId,
+            candidateId: a.candidateId,
+            rollNumber: realRoll,
+            cardVersion: newCardVersion,
+            qrToken: randomUUID(),
+            status: 'PENDING',
+            priority: PRIORITY_LEVELS.URGENT,
+          });
+
+          const cardEnv = createEventEnvelope({
+            eventType: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+            schemaVersion: 1,
+            correlationId,
+            occurredAt: now,
+            producer: 'examination-service',
+            aggregateId: cardId,
+            payload: {
+              admitCardId: cardId,
+              batchRunId: reissueBatchId,
+              applicationId: a.applicationId,
+              cardVersion: newCardVersion,
+              priority: PRIORITY_LEVELS.URGENT,
+            },
+          });
+          outboxToCreate.push({
+            id: cardEnv.eventId,
+            aggregateId: cardId,
+            eventType: cardEnv.eventType,
+            schemaVersion: cardEnv.schemaVersion,
+            routingKey: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+            priority: PRIORITY_LEVELS.URGENT,
+            payload: cardEnv as unknown as Prisma.InputJsonValue,
+            status: 'PENDING',
+          });
+
+          notificationItems.push({
+            candidateId: a.candidateId,
+            applicationId: a.applicationId,
+            reallocated: true,
+            oldRollNumber: prev.rollNumber,
+            newRollNumber: realRoll,
+            newCentreCode: meta.centre.code,
+            newShiftCode: meta.shiftCode,
+          });
+          void hadCard;
+        }
+
+        if (reallocAppIdList.length > 0) {
+          await tx.$executeRaw`
+            UPDATE seat_allocations AS sa
+            SET
+              allocation_run_id = ${reallocRun.id}::uuid,
+              centre_shift_id = u.shift_id,
+              seat_number = u.seat_num,
+              matched_preference = u.pref,
+              roll_number = u.roll,
+              status = 'ACTIVE',
+              allocated_at = ${now}
+            FROM unnest(
+              ${reallocAppIdList}::uuid[],
+              ${reallocShiftIds}::uuid[],
+              ${reallocSeats}::int[],
+              ${reallocPrefs}::int[],
+              ${reallocRolls}::text[]
+            ) AS u(app_id, shift_id, seat_num, pref, roll)
+            WHERE sa.application_id = u.app_id
+          `;
+        }
+
+        if (unallocatedAppIds.length > 0) {
+          await tx.seatAllocation.updateMany({
+            where: { applicationId: { in: unallocatedAppIds } },
+            data: { status: 'CANCELLED' },
+          });
+          for (const u of computed.unallocated) {
+            const prev = oldAllocByApp.get(u.applicationId)!;
+            await tx.eligibleApplicant.update({
+              where: { applicationId: u.applicationId },
+              data: {
+                eligibilityStatus: 'UNALLOCATED',
+                unallocatedReason: `CENTRE_CANCELLED:${u.reason}`,
+              },
+            });
+            notificationItems.push({
+              candidateId: prev.candidateId,
+              applicationId: u.applicationId,
+              reallocated: false,
+              oldRollNumber: prev.rollNumber,
+              newRollNumber: null,
+              newCentreCode: null,
+              newShiftCode: null,
+            });
+          }
+        }
+
+        if (admitCardsToCreate.length > 0) {
+          await tx.admitCard.createMany({ data: admitCardsToCreate });
+        }
+
+        const cancelPayload: CentreCancelledPayload = {
+          cancellationRunId,
+          centreId: centre.id,
+          centreCode: centre.code,
+          reason: params.reason.trim(),
+          reallocatedCount: computed.allocations.length,
+          unallocatedCount: computed.unallocated.length,
+          cancelledAt: now.toISOString(),
+          notifications: notificationItems,
+        };
+        const cancelEnv = createEventEnvelope({
+          eventType: EVENT_TYPES.CENTRE_CANCELLED,
+          schemaVersion: 1,
+          correlationId,
+          occurredAt: now,
+          producer: 'examination-service',
+          aggregateId: cancellationRunId,
+          payload: cancelPayload,
+        });
+        outboxToCreate.push({
+          id: cancelEnv.eventId,
+          aggregateId: cancellationRunId,
+          eventType: cancelEnv.eventType,
+          schemaVersion: cancelEnv.schemaVersion,
+          routingKey: EVENT_TYPES.CENTRE_CANCELLED,
+          priority: PRIORITY_LEVELS.URGENT,
+          payload: cancelEnv as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        });
+
+        await tx.outboxEvent.createMany({ data: outboxToCreate });
+
+        const runRecord = await tx.centreCancellationRun.create({
+          data: {
+            id: cancellationRunId,
+            centreId: centre.id,
+            centreCode: centre.code,
+            reason: params.reason.trim(),
+            affectedCount: affectedAllocations.length,
+            reallocatedCount: computed.allocations.length,
+            unallocatedCount: computed.unallocated.length,
+            reissuedCardsCount: admitCardsToCreate.length,
+            completedAt: now,
+          },
+        });
+
+        return {
+          cancellationRun: runRecord,
+          reallocatedCount: computed.allocations.length,
+          unallocatedCount: computed.unallocated.length,
+          reissuedCardsCount: admitCardsToCreate.length,
+        };
+      },
+      { timeout: 120_000 },
+    );
   }
 
   async resetTestDataForScenario() {

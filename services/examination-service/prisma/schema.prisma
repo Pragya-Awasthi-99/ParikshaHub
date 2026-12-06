@@ -44,17 +44,35 @@ model ProcessedEvent {
 }
 
 model ExamCentre {
-  id           String        @id @default(uuid()) @db.Uuid
-  code         String        @unique
-  name         String
-  districtCode String        @map("district_code")
-  active       Boolean       @default(true)
-  createdAt    DateTime      @default(now()) @map("created_at")
-  updatedAt    DateTime      @updatedAt @map("updated_at")
-  shifts       CentreShift[]
+  id                 String        @id @default(uuid()) @db.Uuid
+  code               String        @unique
+  name               String
+  districtCode       String        @map("district_code")
+  active             Boolean       @default(true)
+  cancelledAt        DateTime?     @map("cancelled_at")
+  cancellationReason String?       @map("cancellation_reason")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  shifts             CentreShift[]
 
   @@index([districtCode, active])
   @@map("exam_centres")
+}
+
+model CentreCancellationRun {
+  id                 String   @id @default(uuid()) @db.Uuid
+  centreId           String   @map("centre_id") @db.Uuid
+  centreCode         String   @map("centre_code")
+  reason             String
+  affectedCount      Int      @default(0) @map("affected_count")
+  reallocatedCount   Int      @default(0) @map("reallocated_count")
+  unallocatedCount   Int      @default(0) @map("unallocated_count")
+  reissuedCardsCount Int      @default(0) @map("reissued_cards_count")
+  createdAt          DateTime @default(now()) @map("created_at")
+  completedAt        DateTime @map("completed_at")
+
+  @@index([centreId])
+  @@map("centre_cancellation_runs")
 }
 
 model CentreShift {
@@ -139,6 +157,7 @@ model SeatAllocation {
 model AdmitCardBatchRun {
   id              String      @id @default(uuid()) @db.Uuid
   allocationRunId String?     @db.Uuid @map("allocation_run_id")
+  batchType       String      @default("BULK") @map("batch_type")
   status          String
   totalCards      Int         @default(0) @map("total_cards")
   startedAt       DateTime?   @map("started_at")
@@ -161,6 +180,8 @@ model AdmitCard {
   status        String
   pdfS3Key      String?           @map("pdf_s3_key")
   pdfSha256     String?           @map("pdf_sha256")
+  photoKeyUsed  String?           @map("photo_key_used")
+  photoSha256   String?           @map("photo_sha256")
   priority      Int               @default(1)
   issuedAt      DateTime?         @map("issued_at")
   createdAt     DateTime          @default(now()) @map("created_at")

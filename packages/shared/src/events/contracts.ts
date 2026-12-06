@@ -79,6 +79,29 @@ export const admitCardRequestedPayloadSchema = z.object({
   applicationId: z.string().uuid(),
   cardVersion: z.number().int().positive(),
   priority: z.number().int().min(1).max(10).default(1),
+  expectedPhotoKey: z.string().nullable().optional(),
+  delayMs: z.number().int().min(0).max(5000).optional(),
+});
+
+export const centreCancelledPayloadSchema = z.object({
+  cancellationRunId: z.string().uuid(),
+  centreId: z.string().uuid(),
+  centreCode: z.string().min(1),
+  reason: z.string().min(1),
+  reallocatedCount: z.number().int().min(0),
+  unallocatedCount: z.number().int().min(0),
+  cancelledAt: z.string().datetime(),
+  notifications: z.array(
+    z.object({
+      candidateId: z.string().uuid(),
+      applicationId: z.string().uuid(),
+      reallocated: z.boolean(),
+      oldRollNumber: z.string().min(1),
+      newRollNumber: z.string().nullable(),
+      newCentreCode: z.string().nullable(),
+      newShiftCode: z.string().nullable(),
+    }),
+  ),
 });
 
 export const sheetIngestedPayloadSchema = z.object({
@@ -124,6 +147,7 @@ export type ApplicationPhotoUpdatedPayload = z.infer<
   typeof applicationPhotoUpdatedPayloadSchema
 >;
 export type AdmitCardRequestedPayload = z.infer<typeof admitCardRequestedPayloadSchema>;
+export type CentreCancelledPayload = z.infer<typeof centreCancelledPayloadSchema>;
 export type SheetIngestedPayload = z.infer<typeof sheetIngestedPayloadSchema>;
 export type AnswerKeyRevisedPayload = z.infer<typeof answerKeyRevisedPayloadSchema>;
 export type ScoringCompletedPayload = z.infer<typeof scoringCompletedPayloadSchema>;

@@ -1,7 +1,9 @@
 import { createSeededPrng, type ScenarioContext, type ScenarioFn } from './runner';
 import { runScenario1 } from './scenarios/scenario1';
 import { runScenario2 } from './scenarios/scenario2';
+import { runScenario3 } from './scenarios/scenario3';
 import { runScenario4 } from './scenarios/scenario4';
+import { runScenario5 } from './scenarios/scenario5';
 import { runScenario7 } from './scenarios/scenario7';
 import { runScenario10 } from './scenarios/scenario10';
 import { runScenario11 } from './scenarios/scenario11';
@@ -15,8 +17,12 @@ const REGISTRY: Record<string, ScenarioFn> = {
   'scenario-1': runScenario1,
   '2': runScenario2,
   'scenario-2': runScenario2,
+  '3': runScenario3,
+  'scenario-3': runScenario3,
   '4': runScenario4,
   'scenario-4': runScenario4,
+  '5': runScenario5,
+  'scenario-5': runScenario5,
   '7': runScenario7,
   'scenario-7': runScenario7,
   '10': runScenario10,

@@ -1,9 +1,11 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
-import { createLogger, InjectableClock } from '@parikshahub/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { createLogger, InjectableClock, signAuthToken } from '@parikshahub/shared';
 import { allocateSeatsDeterministically, type AllocatorApplicant, type AllocatorShift } from './allocator';
 import { generateAdmitCardPdf } from './admit-card-pdf';
 import { buildExaminationApp } from './app';
+import type { AdmitCardService } from './admit-card-service';
+import type { ExaminationAllocationService } from './allocation-service';
 
 describe('examination-service foundation and deterministic allocator', () => {
   it('serves /health and service info', async () => {
@@ -187,5 +189,64 @@ describe('examination-service foundation and deterministic allocator', () => {
     const res = allocateSeatsDeterministically(applicants, shifts);
     expect(res.allocations).toHaveLength(1);
     expect(res.allocations[0]?.applicationId).toBe('aaaaaaaa-0000-0000-0000-000000000001');
+  });
+
+  it('enforces CONTROLLER JWT on centre cancellation and candidate ownership on priority regeneration', async () => {
+    const logger = createLogger('examination-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const mockAlloc = {
+      cancelCentreAndReallocate: vi.fn().mockResolvedValue({ reallocatedCount: 5 }),
+    } as unknown as ExaminationAllocationService;
+    const mockCards = {
+      getCandidateCardStatus: vi.fn().mockResolvedValue({ candidateId: 'cand-owner' }),
+      triggerPriorityRegenerationForApplication: vi.fn().mockResolvedValue({ id: 'card-v2', cardVersion: 2 }),
+    } as unknown as AdmitCardService;
+
+    const app = buildExaminationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      allocationService: mockAlloc,
+      admitCardService: mockCards,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+    });
+
+    const candToken = signAuthToken(
+      { sub: 'u1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C1', candidateId: 'cand-other' },
+      jwtSecret,
+    );
+    const ctrlToken = signAuthToken(
+      { sub: 'u2', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+
+    const cancelCand = await request(app)
+      .post('/api/v1/examination/centres/C01/cancel')
+      .set('authorization', `Bearer ${candToken}`)
+      .send({ reason: 'Flooded' });
+    expect(cancelCand.status).toBe(403);
+
+    const cancelCtrl = await request(app)
+      .post('/api/v1/examination/centres/C01/cancel')
+      .set('authorization', `Bearer ${ctrlToken}`)
+      .send({ reason: 'Flooded' });
+    expect(cancelCtrl.status).toBe(200);
+
+    const regenOther = await request(app)
+      .post('/api/v1/examination/admit-cards/regenerate/00000000-0000-0000-0000-000000000099')
+      .set('authorization', `Bearer ${candToken}`)
+      .send({});
+    expect(regenOther.status).toBe(403);
+
+    const ownerToken = signAuthToken(
+      { sub: 'u3', email: 'owner@t.test', role: 'CANDIDATE', fullName: 'Owner', candidateId: 'cand-owner' },
+      jwtSecret,
+    );
+    const regenOwner = await request(app)
+      .post('/api/v1/examination/admit-cards/regenerate/00000000-0000-0000-0000-000000000099')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({});
+    expect(regenOwner.status).toBe(202);
   });
 });

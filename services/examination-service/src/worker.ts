@@ -176,11 +176,14 @@ async function main() {
         admitCardId: payload.admitCardId,
         eventId: envelope.eventId,
         correlationId: envelope.correlationId,
+        expectedPhotoKey: payload.expectedPhotoKey,
+        delayMs: payload.delayMs,
       });
       logger.info(
         {
           eventId: envelope.eventId,
           admitCardId: payload.admitCardId,
+          priority: payload.priority,
           outcome: outcome.outcome,
         },
         'Processed admit card generation job',
@@ -190,31 +193,14 @@ async function main() {
 
     if (envelope.eventType === EVENT_TYPES.APPLICATION_PHOTO_UPDATED) {
       const payload = applicationPhotoUpdatedPayloadSchema.parse(envelope.payload);
-      await prisma.$transaction(async (tx) => {
-        const already = await tx.processedEvent.findUnique({
-          where: {
-            eventId_consumerName: {
-              eventId: envelope.eventId,
-              consumerName: 'examination-admit-card-worker',
-            },
-          },
-        });
-        if (already) return;
-        await tx.processedEvent.create({
-          data: {
-            eventId: envelope.eventId,
-            consumerName: 'examination-admit-card-worker',
-          },
-        });
-        await allocationService.updateCandidatePhotoKey(
-          tx,
-          payload.candidateId,
-          payload.photoKey,
-        );
+      const outcome = await admitCardService.handlePhotoUpdatedEvent({
+        eventId: envelope.eventId,
+        correlationId: envelope.correlationId,
+        payload,
       });
       logger.info(
-        { eventId: envelope.eventId, candidateId: payload.candidateId },
-        'Synchronized updated candidate photoKey to exam_db',
+        { eventId: envelope.eventId, candidateId: payload.candidateId, outcome: outcome.outcome },
+        'Processed photo update & priority admit card regeneration check',
       );
       return;
     }

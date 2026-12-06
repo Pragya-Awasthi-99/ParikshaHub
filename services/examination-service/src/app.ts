@@ -125,6 +125,41 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       }),
     );
 
+    app.post(
+      '/api/v1/examination/centres/:centreId/cancel',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const parsed = z
+          .object({
+            reason: z.string().min(3).max(300),
+            targetDistrictCodes: z.array(z.string().min(2)).optional(),
+          })
+          .safeParse(req.body ?? {});
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const result = await svc.cancelCentreAndReallocate(
+          {
+            centreIdOrCode: req.params.centreId!,
+            reason: parsed.data.reason,
+            targetDistrictCodes: parsed.data.targetDistrictCodes,
+          },
+          getCorrelationId() ?? 'unknown',
+        );
+        res.status(200).json(result);
+      }),
+    );
+
+    app.get(
+      '/api/v1/examination/cancellations',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (_req, res) => {
+        const items = await svc.listCancellationRuns();
+        res.json({ count: items.length, items });
+      }),
+    );
+
     app.get(
       '/api/v1/examination/capacity',
       asyncRoute(async (req, res) => {
@@ -266,12 +301,40 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
           typeof req.body?.allocationRunId === 'string' ? req.body.allocationRunId : undefined;
         const districtCode =
           typeof req.body?.districtCode === 'string' ? req.body.districtCode : undefined;
+        const delayMs =
+          typeof req.body?.delayMs === 'number' && req.body.delayMs >= 0
+            ? Math.min(Math.floor(req.body.delayMs), 2000)
+            : undefined;
         const result = await cards.startBatchGeneration(
           getCorrelationId() ?? 'unknown',
           allocationRunId,
           districtCode,
+          delayMs,
         );
         res.status(202).json(result);
+      }),
+    );
+
+    app.post(
+      '/api/v1/examination/admit-cards/regenerate/:applicationId',
+      asyncRoute(async (req, res) => {
+        const existing = await cards.getCandidateCardStatus(req.params.applicationId!).catch(() => null);
+        if (existing) {
+          if (!assertJwtCandidateAccess(req, res, existing.candidateId, jwtSecret, deps.testControls, { allowController: true, resourceLabel: 'admit card' })) return;
+        } else {
+          const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+          if (!auth.authenticated) {
+            res.status(401).json({ error: 'Authentication required' });
+            return;
+          }
+        }
+        const photoKey = typeof req.body?.photoKey === 'string' ? req.body.photoKey : undefined;
+        const card = await cards.triggerPriorityRegenerationForApplication(
+          req.params.applicationId!,
+          getCorrelationId() ?? 'unknown',
+          photoKey,
+        );
+        res.status(202).json(card);
       }),
     );
 

@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  type ApplicationPhotoUpdatedPayload,
   type Clock,
   createEventEnvelope,
   EVENT_TYPES,
@@ -30,6 +31,7 @@ export class AdmitCardService {
     correlationId: string,
     allocationRunId?: string,
     districtCode?: string,
+    delayMs?: number,
   ) {
     const now = await this.clock.now();
     const cleanDistrict = districtCode?.trim().toUpperCase();
@@ -160,6 +162,7 @@ export class AdmitCardService {
               applicationId: alloc.application_id,
               cardVersion,
               priority: PRIORITY_LEVELS.BULK,
+              ...(delayMs !== undefined && delayMs > 0 ? { delayMs } : {}),
             },
           });
 
@@ -190,10 +193,189 @@ export class AdmitCardService {
     );
   }
 
+  async handlePhotoUpdatedEvent(params: {
+    eventId: string;
+    correlationId: string;
+    payload: ApplicationPhotoUpdatedPayload;
+  }) {
+    const now = await this.clock.now();
+    return this.prisma.$transaction(async (tx) => {
+      const already = await tx.processedEvent.findUnique({
+        where: {
+          eventId_consumerName: {
+            eventId: params.eventId,
+            consumerName: 'examination-admit-card-worker',
+          },
+        },
+      });
+      if (already) return { outcome: 'DEDUPLICATED_EVENT' as const };
+
+      await tx.processedEvent.create({
+        data: {
+          eventId: params.eventId,
+          consumerName: 'examination-admit-card-worker',
+        },
+      });
+
+      await tx.eligibleApplicant.updateMany({
+        where: { candidateId: params.payload.candidateId },
+        data: { photoKey: params.payload.photoKey },
+      });
+
+      const allocation = await tx.seatAllocation.findFirst({
+        where: {
+          candidateId: params.payload.candidateId,
+          status: 'ACTIVE',
+        },
+      });
+      if (!allocation) {
+        return { outcome: 'PHOTO_SYNCED_NO_ALLOCATION' as const };
+      }
+
+      const existingCards = await tx.admitCard.findMany({
+        where: { applicationId: allocation.applicationId },
+        orderBy: { cardVersion: 'desc' },
+      });
+      if (existingCards.length === 0) {
+        return { outcome: 'PHOTO_SYNCED_BEFORE_GENERATION' as const };
+      }
+
+      const regenerated = await this.enqueuePriorityRegenerationTx(tx, {
+        applicationId: allocation.applicationId,
+        candidateId: allocation.candidateId,
+        rollNumber: allocation.rollNumber,
+        expectedPhotoKey: params.payload.photoKey,
+        correlationId: params.correlationId,
+        now,
+      });
+
+      return { outcome: 'PRIORITY_REGENERATION_QUEUED' as const, admitCardId: regenerated.id, cardVersion: regenerated.cardVersion };
+    });
+  }
+
+  async triggerPriorityRegenerationForApplication(
+    applicationId: string,
+    correlationId: string,
+    overridePhotoKey?: string,
+  ) {
+    const now = await this.clock.now();
+    return this.prisma.$transaction(async (tx) => {
+      const allocation = await tx.seatAllocation.findUnique({
+        where: { applicationId },
+      });
+      if (!allocation || allocation.status !== 'ACTIVE') {
+        throw new ExamDomainError(409, 'Candidate does not have an ACTIVE seat allocation');
+      }
+      if (overridePhotoKey) {
+        await tx.eligibleApplicant.updateMany({
+          where: { applicationId },
+          data: { photoKey: overridePhotoKey },
+        });
+      }
+      const applicant = await tx.eligibleApplicant.findUnique({
+        where: { applicationId },
+        select: { photoKey: true },
+      });
+      return this.enqueuePriorityRegenerationTx(tx, {
+        applicationId,
+        candidateId: allocation.candidateId,
+        rollNumber: allocation.rollNumber,
+        expectedPhotoKey: applicant?.photoKey ?? null,
+        correlationId,
+        now,
+      });
+    });
+  }
+
+  private async enqueuePriorityRegenerationTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      applicationId: string;
+      candidateId: string;
+      rollNumber: string;
+      expectedPhotoKey: string | null;
+      correlationId: string;
+      now: Date;
+    },
+  ) {
+    await tx.admitCard.updateMany({
+      where: {
+        applicationId: params.applicationId,
+        status: { in: ['PENDING', 'ISSUED'] },
+      },
+      data: { status: 'REPLACED', updatedAt: params.now },
+    });
+
+    const latest = await tx.admitCard.findFirst({
+      where: { applicationId: params.applicationId },
+      orderBy: { cardVersion: 'desc' },
+    });
+    const nextVersion = (latest?.cardVersion ?? 0) + 1;
+
+    const batchRun = await tx.admitCardBatchRun.create({
+      data: {
+        batchType: 'PRIORITY_PHOTO',
+        status: 'PROCESSING',
+        totalCards: 1,
+        startedAt: params.now,
+      },
+    });
+
+    const cardId = randomUUID();
+    const card = await tx.admitCard.create({
+      data: {
+        id: cardId,
+        batchRunId: batchRun.id,
+        applicationId: params.applicationId,
+        candidateId: params.candidateId,
+        rollNumber: params.rollNumber,
+        cardVersion: nextVersion,
+        qrToken: randomUUID(),
+        status: 'PENDING',
+        photoKeyUsed: params.expectedPhotoKey,
+        priority: PRIORITY_LEVELS.URGENT,
+      },
+    });
+
+    const env = createEventEnvelope({
+      eventType: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+      schemaVersion: 1,
+      correlationId: params.correlationId,
+      occurredAt: params.now,
+      producer: 'examination-service',
+      aggregateId: cardId,
+      payload: {
+        admitCardId: cardId,
+        batchRunId: batchRun.id,
+        applicationId: params.applicationId,
+        cardVersion: nextVersion,
+        priority: PRIORITY_LEVELS.URGENT,
+        expectedPhotoKey: params.expectedPhotoKey,
+      },
+    });
+
+    await tx.outboxEvent.create({
+      data: {
+        id: env.eventId,
+        aggregateId: cardId,
+        eventType: env.eventType,
+        schemaVersion: env.schemaVersion,
+        routingKey: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+        priority: PRIORITY_LEVELS.URGENT,
+        payload: env as unknown as Prisma.InputJsonValue,
+        status: 'PENDING',
+      },
+    });
+
+    return card;
+  }
+
   async processAdmitCardJob(params: {
     admitCardId: string;
     eventId: string;
     correlationId: string;
+    expectedPhotoKey?: string | null;
+    delayMs?: number;
   }) {
     const card = await this.prisma.admitCard.findUnique({
       where: { id: params.admitCardId },
@@ -209,8 +391,9 @@ export class AdmitCardService {
       return { outcome: 'OBSOLETE' as const };
     }
 
-    if (this.processingDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.processingDelayMs));
+    const effectiveDelay = Math.max(params.delayMs ?? 0, this.processingDelayMs);
+    if (effectiveDelay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, effectiveDelay));
     }
 
     const [allocation, applicant] = await Promise.all([
@@ -231,13 +414,16 @@ export class AdmitCardService {
       throw new Error(`Missing allocation or applicant for applicationId ${card.applicationId}`);
     }
 
+    const resolvedPhotoKey = params.expectedPhotoKey ?? applicant.photoKey;
     let photoBuffer: Buffer | null = null;
-    if (applicant.photoKey) {
+    let photoSha256: string | null = null;
+    if (resolvedPhotoKey) {
       try {
-        photoBuffer = await this.objectStore.getPhoto(applicant.photoKey);
+        photoBuffer = await this.objectStore.getPhoto(resolvedPhotoKey);
+        photoSha256 = createHash('sha256').update(photoBuffer).digest('hex');
       } catch (err) {
         this.logger.warn(
-          { err, photoKey: applicant.photoKey, applicationId: card.applicationId },
+          { err, photoKey: resolvedPhotoKey, applicationId: card.applicationId },
           'Could not fetch candidate photo from S3; continuing with placeholder box',
         );
       }
@@ -287,6 +473,8 @@ export class AdmitCardService {
           status: 'ISSUED',
           pdfS3Key,
           pdfSha256: sha256,
+          photoKeyUsed: resolvedPhotoKey ?? null,
+          photoSha256,
           issuedAt: now,
         },
       });

@@ -1,5 +1,5 @@
 import { PrismaClient } from '../node_modules/.prisma-client';
-import type { OutboxStore } from '@parikshahub/shared';
+import { EVENT_TYPES, type OutboxStore, PRIORITY_LEVELS } from '@parikshahub/shared';
 
 export const prisma: PrismaClient = new PrismaClient();
 
@@ -36,6 +36,10 @@ export function createPrismaOutboxStore(): OutboxStore {
         eventType: r.event_type,
         schemaVersion: r.schema_version,
         routingKey: r.routing_key,
+        priority:
+          r.event_type === EVENT_TYPES.APPLICATION_PHOTO_UPDATED
+            ? PRIORITY_LEVELS.URGENT
+            : PRIORITY_LEVELS.STANDARD,
         payload: r.payload,
       }));
     },
