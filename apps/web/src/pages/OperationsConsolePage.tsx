@@ -2,11 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, Clock, RefreshCw, Server, Terminal } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiJson, formatIst } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
-  LoadingState,
-  RoleAccessGate,
   StatusBadge,
 } from '../components/UiPrimitives';
 
@@ -27,7 +25,7 @@ const SERVICE_PROBES: Array<{ name: string; path: string }> = [
 ];
 
 export function OperationsConsolePage() {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const [probes, setProbes] = useState<ServiceProbe[]>(
     SERVICE_PROBES.map((p) => ({ ...p, status: 'loading' })),
   );
@@ -38,6 +36,7 @@ export function OperationsConsolePage() {
   const [error, setError] = useState('');
 
   const runHealthProbes = useCallback(async () => {
+    if (user?.role !== 'CONTROLLER') return;
     const results = await Promise.all(
       SERVICE_PROBES.map(async (p) => {
         try {
@@ -75,28 +74,12 @@ export function OperationsConsolePage() {
     }
   }
 
-  if (loading) {
-    return (
-      <PortalLayout title="System Operations & Testing">
-        <LoadingState />
-      </PortalLayout>
-    );
-  }
-
-  if (!user || !['CONTROLLER', 'SCANNING_OPERATOR', 'EVALUATOR'].includes(user.role)) {
-    return (
-      <PortalLayout title="System Operations & Testing">
-        <RoleAccessGate
-          requiredRoles={['CONTROLLER', 'SCANNING_OPERATOR', 'EVALUATOR']}
-          currentRole={user?.role}
-          portalName="System Operations Console"
-        />
-      </PortalLayout>
-    );
-  }
-
   return (
-    <PortalLayout title="System Operations & Testing">
+    <ProtectedWorkspace
+      title="System Operations & Testing"
+      allowedRoles={['CONTROLLER']}
+      portalName="System Operations Console"
+    >
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">System Operations &amp; Testing Console</h1>
@@ -221,6 +204,6 @@ pnpm scenario -- --scenario 10 --seed 42`}
 
         {simInfoJson && <pre style={{ marginTop: '0.75rem', fontSize: '0.78rem' }}>{simInfoJson}</pre>}
       </section>
-    </PortalLayout>
+    </ProtectedWorkspace>
   );
 }

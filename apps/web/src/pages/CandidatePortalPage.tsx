@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError, apiJson, formatIst, formatIstDate } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { DashboardLayout } from '../components/DashboardLayout';
+import { PublicLayout } from '../components/PublicLayout';
 import {
   AlertBanner,
   ConfirmDialog,
@@ -115,15 +116,47 @@ const DEFAULT_DISTRICTS = ['D01', 'D02', 'D03', 'D04', 'D05', 'D06', 'D07', 'D08
 const CATEGORIES = ['GENERAL', 'OBC', 'EWS', 'SC', 'ST'] as const;
 const WAIVER_CATEGORIES = new Set(['SC', 'ST', 'PWD']);
 
-const WIZARD_STEPS = [
-  '1. Personal Details',
-  '2. Category & Fee',
-  '3. Photograph',
-  '4. Preferences',
-  '5. Accessibility',
-  '6. Review & Submit',
-  '7. Fee Payment',
-  '8. Confirmation',
+const WIZARD_STEPS: Array<{ title: string; subtitle: string; description: string }> = [
+  {
+    title: 'Personal Details',
+    subtitle: 'Identity & account login',
+    description: 'Enter your legal name, active email, mobile number, date of birth, and portal password.',
+  },
+  {
+    title: 'Category & Fee',
+    subtitle: 'Reservation & waiver check',
+    description: 'Select your reservation category and indicate independent PwD status to determine applicable fee.',
+  },
+  {
+    title: 'Photograph',
+    subtitle: 'Passport image upload',
+    description: 'Attach a recent passport-size PNG or JPEG photograph (optional now, required on Admit Card).',
+  },
+  {
+    title: 'Preferences',
+    subtitle: 'Three distinct districts',
+    description: 'Choose three distinct examination districts in priority order for deterministic seat allocation.',
+  },
+  {
+    title: 'Accessibility',
+    subtitle: 'Ground-floor & scribe',
+    description: 'Specify ground-floor room requirements or scribe support (scribe requires PwD declaration).',
+  },
+  {
+    title: 'Review & Submit',
+    subtitle: 'Verify entered details',
+    description: 'Inspect all application entries carefully before submitting your application to the portal.',
+  },
+  {
+    title: 'Fee Payment',
+    subtitle: 'Confirm ₹500 or waiver',
+    description: 'Complete fee confirmation or reconcile any pending payment reference safely.',
+  },
+  {
+    title: 'Confirmation',
+    subtitle: 'Application completed',
+    description: 'Your application is confirmed and ready for examination lifecycle tracking.',
+  },
 ];
 
 export function CandidatePortalPage() {
@@ -163,13 +196,14 @@ export function CandidatePortalPage() {
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
 
   useEffect(() => {
+    if (user?.role !== 'CANDIDATE') return;
     apiJson<{ items: Array<{ districtCode: string }> }>('/api/v1/examination/centres')
       .then((res) => {
         const set = new Set([...DEFAULT_DISTRICTS, ...res.items.map((c) => c.districtCode)]);
         setDistricts([...set].sort());
       })
       .catch(() => undefined);
-  }, []);
+  }, [user?.role]);
 
   const loadCandidateLifecycle = useCallback(async () => {
     if (!candidate?.application?.id) {
@@ -429,21 +463,21 @@ export function CandidatePortalPage() {
 
   if (loading) {
     return (
-      <PortalLayout>
+      <PublicLayout title="Candidate Registration">
         <LoadingState label="Restoring verified candidate session..." />
-      </PortalLayout>
+      </PublicLayout>
     );
   }
 
   if (user && user.role !== 'CANDIDATE') {
     return (
-      <PortalLayout>
+      <DashboardLayout title="Authorised Access Required">
         <RoleAccessGate
           requiredRoles={['CANDIDATE']}
           currentRole={user.role}
           portalName="Candidate Portal"
         />
-      </PortalLayout>
+      </DashboardLayout>
     );
   }
 
@@ -491,8 +525,8 @@ export function CandidatePortalPage() {
     },
   ];
 
-  return (
-    <PortalLayout title="Candidate Dashboard">
+  const pageContent = (
+    <>
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">Candidate Portal</h1>
@@ -920,287 +954,375 @@ export function CandidatePortalPage() {
           )}
         </>
       ) : (
-        /* Structured 8-Step Registration & Application Wizard */
-        <section className="ph-card" style={{ maxWidth: 820, margin: '0 auto' }}>
-          <div className="ph-stepper" aria-label="Application steps">
-            {WIZARD_STEPS.map((label, idx) => {
-              const sNum = idx + 1;
-              return (
-                <span
-                  key={label}
-                  className={`ph-step-pill${step === sNum ? ' current' : step > sNum ? ' done' : ''}`}
-                >
-                  {label}
-                </span>
-              );
-            })}
-          </div>
-
-          {step === 1 && (
-            <div>
-              <h2 className="ph-h2">Step 1: Personal Information</h2>
-              <div className="ph-grid ph-grid-2">
-                <label className="ph-field">
-                  <span className="ph-label">Full Name</span>
-                  <input className="ph-input" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. Aarav Kumar" required />
-                </label>
-                <label className="ph-field">
-                  <span className="ph-label">Email Address</span>
-                  <input className="ph-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="candidate@example.test" required />
-                </label>
-                <label className="ph-field">
-                  <span className="ph-label">Mobile Number</span>
-                  <input className="ph-input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="9876543210" required />
-                </label>
-                <label className="ph-field">
-                  <span className="ph-label">Date of Birth</span>
-                  <input className="ph-input" type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
-                </label>
-                {!candidate && (
-                  <label className="ph-field">
-                    <span className="ph-label">Portal Account Password (min 6 chars)</span>
-                    <input className="ph-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Choose a password" required />
-                  </label>
-                )}
-              </div>
-              <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  className="ph-btn ph-btn-primary"
-                  onClick={() => {
-                    if (!fullName.trim() || !email.includes('@') || phone.trim().length < 8 || (!candidate && password.length < 6)) {
-                      setError('Please enter valid name, email, phone (8+ digits), and password (6+ chars).');
-                      return;
-                    }
-                    setError('');
-                    setStep(2);
-                  }}
-                >
-                  Continue to Category &amp; Eligibility
-                </button>
-              </div>
+        /* Structured Fixed-Geometry 8-Step Registration & Application Wizard */
+        <div className="ph-wizard-shell">
+          <aside className="ph-wizard-rail" aria-label="Application steps">
+            <div className="ph-wizard-rail-head">
+              <strong style={{ color: 'var(--color-navy)', fontSize: '0.92rem' }}>Application Steps</strong>
+              <StatusBadge tone="info">{`Step ${step} / ${WIZARD_STEPS.length}`}</StatusBadge>
             </div>
-          )}
-
-          {step === 2 && (
-            <div>
-              <h2 className="ph-h2">Step 2: Reservation Category &amp; PwD Status</h2>
-              <div className="ph-grid ph-grid-2">
-                <label className="ph-field">
-                  <span className="ph-label">Reservation Category</span>
-                  <select className="ph-select" value={category} onChange={(e) => setCategory(e.target.value as (typeof CATEGORIES)[number])}>
-                    {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </label>
-                <div className="ph-field" style={{ justifyContent: 'flex-end' }}>
-                  <span className="ph-label">Disability Status (Independent)</span>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.45rem 0' }}>
-                    <input
-                      type="checkbox"
-                      checked={isPwd}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setIsPwd(checked);
-                        if (!checked) setRequiresScribe(false);
-                      }}
-                    />
-                    <span>Person with Benchmark Disability (PwD)</span>
-                  </label>
-                </div>
-              </div>
-              <div className="ph-panel-beige" style={{ marginTop: '1rem' }}>
-                <strong>Calculated Fee:</strong>{' '}
-                {WAIVER_CATEGORIES.has(category) || isPwd
-                  ? '₹0 — Eligible for full examination fee waiver (SC / ST / PwD)'
-                  : '₹500 standard examination fee'}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1rem' }}>
-                <button type="button" className="ph-btn" onClick={() => setStep(1)}>Back</button>
-                <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(3)}>Continue to Photograph Upload</button>
-              </div>
-            </div>
-          )}
-
-          {step === 3 && (
-            <div>
-              <h2 className="ph-h2">Step 3: Photograph Upload (Optional now, required for Admit Card photo)</h2>
-              <label className="ph-field">
-                <span className="ph-label">Select Passport Photograph (PNG or JPEG)</span>
-                <input type="file" accept="image/png,image/jpeg" onChange={handlePhotoFile} />
-              </label>
-              {photoBase64 && (
-                <div style={{ marginTop: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <img src={photoBase64} alt="Preview" style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--color-border)' }} />
-                  <span style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>Ready to upload: {photoFileName}</span>
-                </div>
-              )}
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1rem' }}>
-                <button type="button" className="ph-btn" onClick={() => setStep(2)}>Back</button>
-                <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(4)}>Continue to District Preferences</button>
-              </div>
-            </div>
-          )}
-
-          {step === 4 && (
-            <div>
-              <h2 className="ph-h2">Step 4: Three District Preferences</h2>
-              <p style={{ fontSize: '0.88rem', color: 'var(--color-text-muted)', marginTop: 0 }}>
-                Select three distinct examination districts in priority order.
-              </p>
-              <div className="ph-grid ph-grid-3">
-                <label className="ph-field">
-                  <span className="ph-label">Preference 1</span>
-                  <select className="ph-select" value={pref1} onChange={(e) => setPref1(e.target.value)}>
-                    {districts.map((d) => <option key={d} value={d}>{d}</option>)}
-                  </select>
-                </label>
-                <label className="ph-field">
-                  <span className="ph-label">Preference 2</span>
-                  <select className="ph-select" value={pref2} onChange={(e) => setPref2(e.target.value)}>
-                    {districts.map((d) => <option key={d} value={d}>{d}</option>)}
-                  </select>
-                </label>
-                <label className="ph-field">
-                  <span className="ph-label">Preference 3</span>
-                  <select className="ph-select" value={pref3} onChange={(e) => setPref3(e.target.value)}>
-                    {districts.map((d) => <option key={d} value={d}>{d}</option>)}
-                  </select>
-                </label>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1rem' }}>
-                <button type="button" className="ph-btn" onClick={() => setStep(3)}>Back</button>
-                <button
-                  type="button"
-                  className="ph-btn ph-btn-primary"
-                  onClick={() => {
-                    if (new Set([pref1, pref2, pref3]).size !== 3) {
-                      setError('Preferences 1, 2, and 3 must be three distinct districts.');
-                      return;
-                    }
-                    setError('');
-                    setStep(5);
-                  }}
-                >
-                  Continue to Accessibility
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 5 && (
-            <div>
-              <h2 className="ph-h2">Step 5: Accessibility &amp; Scribe Requirements</h2>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <input type="checkbox" checked={requiresGroundFloor} onChange={(e) => setRequiresGroundFloor(e.target.checked)} />
-                  <span>Requires Ground-Floor Examination Room</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', opacity: isPwd ? 1 : 0.65 }}>
-                  <input
-                    type="checkbox"
-                    checked={requiresScribe}
-                    disabled={!isPwd}
-                    onChange={(e) => setRequiresScribe(e.target.checked)}
-                  />
-                  <span>Requires Scribe Assistance (requires PwD eligibility declared in Step 2)</span>
-                </label>
-                {!isPwd && (
-                  <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
-                    To request a Scribe, select Person with Benchmark Disability (PwD) in Step 2.
+            <div className="ph-wizard-rail-list">
+              {WIZARD_STEPS.map((item, idx) => {
+                const sNum = idx + 1;
+                const stateCls = step === sNum ? ' current' : step > sNum ? ' done' : '';
+                return (
+                  <div
+                    key={item.title}
+                    className={`ph-wizard-step${stateCls}`}
+                    aria-current={step === sNum ? 'step' : undefined}
+                  >
+                    <span className="ph-wizard-step-num">
+                      {step > sNum ? '✓' : sNum}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ph-wizard-step-title">{item.title}</div>
+                      <div className="ph-wizard-step-sub">{item.subtitle}</div>
+                    </div>
                   </div>
-                )}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1rem' }}>
-                <button type="button" className="ph-btn" onClick={() => setStep(4)}>Back</button>
-                <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(6)}>Review Application</button>
-              </div>
+                );
+              })}
             </div>
-          )}
+          </aside>
 
-          {step === 6 && (
-            <div>
-              <h2 className="ph-h2">Step 6: Application Review &amp; Submission</h2>
-              <div className="ph-table-wrap">
-                <table className="ph-table">
-                  <tbody>
-                    <tr><th>Candidate Name</th><td>{fullName}</td></tr>
-                    <tr><th>Email / Phone</th><td>{email} / {phone}</td></tr>
-                    <tr><th>Date of Birth / Category</th><td>{dob} / {category} {isPwd ? '(PwD)' : ''}</td></tr>
-                    <tr><th>Fee Due</th><td>{WAIVER_CATEGORIES.has(category) || isPwd ? '₹0 (Full Waiver)' : '₹500'}</td></tr>
-                    <tr><th>District Preferences</th><td className="ph-mono">{pref1}, {pref2}, {pref3}</td></tr>
-                    <tr>
-                      <th>Accessibility</th>
-                      <td>
-                        {requiresGroundFloor || requiresScribe
-                          ? [
-                              requiresGroundFloor ? 'Ground-Floor Seat' : null,
-                              requiresScribe ? 'Scribe Support' : null,
-                            ]
-                              .filter(Boolean)
-                              .join(' + ')
-                          : 'None requested (General Seat)'}
-                      </td>
-                    </tr>
-                    <tr><th>Photograph Attached</th><td>{photoBase64 ? photoFileName : candidate?.photoKey ? 'Previously uploaded' : 'None (can upload later)'}</td></tr>
-                  </tbody>
-                </table>
+          <section className="ph-wizard-panel">
+            <div className="ph-wizard-panel-head">
+              <div className="ph-wizard-eyebrow">
+                Step {step} of {WIZARD_STEPS.length}
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1rem' }}>
-                <button type="button" className="ph-btn" onClick={() => setStep(5)}>Back</button>
-                <button
-                  type="button"
-                  className="ph-btn ph-btn-primary"
-                  disabled={busy}
-                  onClick={() => void handleSubmitApplicationWizard()}
-                >
-                  {busy ? 'Submitting...' : 'Submit Application'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 7 && activeApp && (
-            <div>
-              <h2 className="ph-h2">Step 7: Examination Fee Payment</h2>
-              <p style={{ fontSize: '0.9rem' }}>
-                Application <strong className="ph-mono">{activeApp.applicationNumber}</strong> requires ₹{activeApp.feeAmountInr} fee confirmation.
+              <h2 className="ph-h2" style={{ margin: '0 0 0.2rem' }}>
+                {WIZARD_STEPS[step - 1]?.title}
+              </h2>
+              <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--color-text-muted)' }}>
+                {WIZARD_STEPS[step - 1]?.description}
               </p>
-              {pendingIntent ? (
-                <div>
-                  <AlertBanner tone="warning" title="Pending Gateway Verification">
-                    Payment <span className="ph-mono">{pendingIntent.merchantTxnRef}</span> is uncertain. Reconcile status instead of paying again.
-                  </AlertBanner>
-                  <button type="button" className="ph-btn ph-btn-primary" disabled={busy} onClick={() => void handleReconcileIntent(pendingIntent.id)}>
-                    <RefreshCw size={15} /> Reconcile Payment Status
+            </div>
+
+            {step === 1 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-grid ph-grid-2">
+                    <label className="ph-field">
+                      <span className="ph-label">Full Name</span>
+                      <input className="ph-input" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. Aarav Kumar" required />
+                    </label>
+                    <label className="ph-field">
+                      <span className="ph-label">Email Address</span>
+                      <input className="ph-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="candidate@example.test" required />
+                    </label>
+                    <label className="ph-field">
+                      <span className="ph-label">Mobile Number</span>
+                      <input className="ph-input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="9876543210" required />
+                    </label>
+                    <label className="ph-field">
+                      <span className="ph-label">Date of Birth</span>
+                      <input className="ph-input" type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
+                    </label>
+                    {!candidate && (
+                      <label className="ph-field">
+                        <span className="ph-label">Portal Account Password (min 6 chars)</span>
+                        <input className="ph-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Choose a password" required />
+                      </label>
+                    )}
+                    <div className="ph-panel-beige" style={{ marginBottom: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                      <strong style={{ fontSize: '0.82rem', color: 'var(--color-navy)' }}>Account Notice</strong>
+                      <span style={{ fontSize: '0.79rem', color: 'var(--color-text-muted)', marginTop: '0.15rem' }}>
+                        Your email and password create a verified candidate session for fee receipts, admit cards, and result access.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                    All fields marked here establish your candidate profile.
+                  </span>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary"
+                    onClick={() => {
+                      if (!fullName.trim() || !email.includes('@') || phone.trim().length < 8 || (!candidate && password.length < 6)) {
+                        setError('Please enter valid name, email, phone (8+ digits), and password (6+ chars).');
+                        return;
+                      }
+                      setError('');
+                      setStep(2);
+                    }}
+                  >
+                    Continue to Category &amp; Eligibility
                   </button>
                 </div>
-              ) : (
-                <button type="button" className="ph-btn ph-btn-primary" disabled={busy} onClick={() => setConfirmPayOpen(true)}>
-                  <CreditCard size={15} /> Pay ₹500 Fee Now
-                </button>
-              )}
-            </div>
-          )}
+              </>
+            )}
 
-          {step === 8 && activeApp && (
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                <CheckCircle2 size={22} color="#15803D" />
-                <h2 className="ph-h2" style={{ margin: 0 }}>Step 8: Application Confirmed</h2>
-              </div>
-              <p style={{ color: 'var(--color-text-muted)' }}>
-                Your application <strong className="ph-mono">{activeApp.applicationNumber}</strong> is confirmed and synced to the Examination Controller pool.
-              </p>
-              <button
-                type="button"
-                className="ph-btn ph-btn-primary"
-                onClick={() => setStep(1)}
-              >
-                Open Candidate Dashboard
-              </button>
-            </div>
-          )}
-        </section>
+            {step === 2 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-grid ph-grid-2">
+                    <label className="ph-field">
+                      <span className="ph-label">Reservation Category</span>
+                      <select className="ph-select" value={category} onChange={(e) => setCategory(e.target.value as (typeof CATEGORIES)[number])}>
+                        {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </label>
+                    <div className="ph-field">
+                      <span className="ph-label">Disability Status (Independent)</span>
+                      <label className="ph-wizard-option-card" style={{ padding: '0.52rem 0.75rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={isPwd}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setIsPwd(checked);
+                            if (!checked) setRequiresScribe(false);
+                          }}
+                        />
+                        <span style={{ fontSize: '0.86rem' }}>Person with Benchmark Disability (PwD)</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div className="ph-panel-beige" style={{ marginBottom: 0 }}>
+                    <strong>Calculated Fee:</strong>{' '}
+                    {WAIVER_CATEGORIES.has(category) || isPwd
+                      ? '₹0 — Eligible for full examination fee waiver (SC / ST / PwD)'
+                      : '₹500 standard examination fee'}
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <button type="button" className="ph-btn" onClick={() => setStep(1)}>Back</button>
+                  <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(3)}>Continue to Photograph Upload</button>
+                </div>
+              </>
+            )}
+
+            {step === 3 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <label className="ph-field">
+                    <span className="ph-label">Select Passport Photograph (PNG or JPEG)</span>
+                    <input type="file" accept="image/png,image/jpeg" onChange={handlePhotoFile} />
+                  </label>
+                  <div
+                    className="ph-panel-beige"
+                    style={{
+                      marginBottom: 0,
+                      minHeight: 112,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '1rem',
+                    }}
+                  >
+                    {photoBase64 ? (
+                      <>
+                        <img src={photoBase64} alt="Preview" style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--color-border)' }} />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{photoFileName}</div>
+                          <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>Ready for secure S3 upload on submission.</div>
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
+                        No photograph selected yet. You may select a PNG or JPEG image now or upload it later from your Candidate Dashboard before Admit Card generation.
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <button type="button" className="ph-btn" onClick={() => setStep(2)}>Back</button>
+                  <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(4)}>Continue to District Preferences</button>
+                </div>
+              </>
+            )}
+
+            {step === 4 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-grid ph-grid-3">
+                    <label className="ph-field">
+                      <span className="ph-label">Preference 1 (Highest)</span>
+                      <select className="ph-select" value={pref1} onChange={(e) => setPref1(e.target.value)}>
+                        {districts.map((d) => <option key={d} value={d}>{d}</option>)}
+                      </select>
+                    </label>
+                    <label className="ph-field">
+                      <span className="ph-label">Preference 2</span>
+                      <select className="ph-select" value={pref2} onChange={(e) => setPref2(e.target.value)}>
+                        {districts.map((d) => <option key={d} value={d}>{d}</option>)}
+                      </select>
+                    </label>
+                    <label className="ph-field">
+                      <span className="ph-label">Preference 3</span>
+                      <select className="ph-select" value={pref3} onChange={(e) => setPref3(e.target.value)}>
+                        {districts.map((d) => <option key={d} value={d}>{d}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="ph-panel-beige" style={{ marginBottom: 0, fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+                    Seats are allocated deterministically in priority order (Preference 1 → 2 → 3) based on confirmed submission timestamp and district seat availability.
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <button type="button" className="ph-btn" onClick={() => setStep(3)}>Back</button>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary"
+                    onClick={() => {
+                      if (new Set([pref1, pref2, pref3]).size !== 3) {
+                        setError('Preferences 1, 2, and 3 must be three distinct districts.');
+                        return;
+                      }
+                      setError('');
+                      setStep(5);
+                    }}
+                  >
+                    Continue to Accessibility
+                  </button>
+                </div>
+              </>
+            )}
+
+            {step === 5 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <label className="ph-wizard-option-card">
+                    <input type="checkbox" checked={requiresGroundFloor} onChange={(e) => setRequiresGroundFloor(e.target.checked)} style={{ marginTop: 3 }} />
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Requires Ground-Floor Examination Room</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.15rem' }}>
+                        Reserves a verified ground-floor seat during centre allocation when capacity permits.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="ph-wizard-option-card" style={{ opacity: isPwd ? 1 : 0.7 }}>
+                    <input
+                      type="checkbox"
+                      checked={requiresScribe}
+                      disabled={!isPwd}
+                      onChange={(e) => setRequiresScribe(e.target.checked)}
+                      style={{ marginTop: 3 }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Requires Scribe Assistance</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.15rem' }}>
+                        {isPwd
+                          ? 'Eligible for scribe-supported examination hall allocation based on declared PwD status.'
+                          : 'Disabled: Select Person with Benchmark Disability (PwD) in Step 2 to request a Scribe.'}
+                      </div>
+                    </div>
+                  </label>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <button type="button" className="ph-btn" onClick={() => setStep(4)}>Back</button>
+                  <button type="button" className="ph-btn ph-btn-primary" onClick={() => setStep(6)}>Review Application</button>
+                </div>
+              </>
+            )}
+
+            {step === 6 && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <tbody>
+                        <tr><th>Candidate Name</th><td>{fullName}</td></tr>
+                        <tr><th>Email / Phone</th><td>{email} / {phone}</td></tr>
+                        <tr><th>Date of Birth / Category</th><td>{dob} / {category} {isPwd ? '(PwD)' : ''}</td></tr>
+                        <tr><th>Fee Due</th><td>{WAIVER_CATEGORIES.has(category) || isPwd ? '₹0 (Full Waiver)' : '₹500'}</td></tr>
+                        <tr><th>District Preferences</th><td className="ph-mono">{pref1}, {pref2}, {pref3}</td></tr>
+                        <tr>
+                          <th>Accessibility</th>
+                          <td>
+                            {requiresGroundFloor || requiresScribe
+                              ? [
+                                  requiresGroundFloor ? 'Ground-Floor Seat' : null,
+                                  requiresScribe ? 'Scribe Support' : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' + ')
+                              : 'None requested (General Seat)'}
+                          </td>
+                        </tr>
+                        <tr><th>Photograph Attached</th><td>{photoBase64 ? photoFileName : candidate?.photoKey ? 'Previously uploaded' : 'None (can upload later)'}</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <button type="button" className="ph-btn" onClick={() => setStep(5)}>Back</button>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary"
+                    disabled={busy}
+                    onClick={() => void handleSubmitApplicationWizard()}
+                  >
+                    {busy ? 'Submitting...' : 'Submit Application'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {step === 7 && activeApp && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-panel-beige" style={{ marginBottom: 0 }}>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>Application Number</div>
+                    <div className="ph-mono" style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--color-navy)', marginBottom: '0.35rem' }}>
+                      {activeApp.applicationNumber}
+                    </div>
+                    <div style={{ fontSize: '0.9rem' }}>
+                      Fee Payable: <strong>₹{activeApp.feeAmountInr}</strong>
+                    </div>
+                  </div>
+                  {pendingIntent && (
+                    <AlertBanner tone="warning" title="Pending Gateway Verification">
+                      Payment <span className="ph-mono">{pendingIntent.merchantTxnRef}</span> is uncertain. Reconcile status instead of paying again.
+                    </AlertBanner>
+                  )}
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                    Protected by single-capture idempotency key.
+                  </span>
+                  {pendingIntent ? (
+                    <button type="button" className="ph-btn ph-btn-primary" disabled={busy} onClick={() => void handleReconcileIntent(pendingIntent.id)}>
+                      <RefreshCw size={15} /> Reconcile Payment Status
+                    </button>
+                  ) : (
+                    <button type="button" className="ph-btn ph-btn-primary" disabled={busy} onClick={() => setConfirmPayOpen(true)}>
+                      <CreditCard size={15} /> Pay ₹500 Fee Now
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {step === 8 && activeApp && (
+              <>
+                <div className="ph-wizard-panel-body">
+                  <div className="ph-panel-beige" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <CheckCircle2 size={24} color="#15803D" />
+                    <div>
+                      <div style={{ fontWeight: 700, color: 'var(--color-navy)' }}>Application Confirmed</div>
+                      <div style={{ fontSize: '0.86rem', color: 'var(--color-text-muted)' }}>
+                        Your application <strong className="ph-mono">{activeApp.applicationNumber}</strong> is confirmed and synced to the Examination Controller pool.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="ph-wizard-panel-foot">
+                  <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                    Proceed to track seat allocation, admit card, and results.
+                  </span>
+                  <button
+                    type="button"
+                    className="ph-btn ph-btn-primary"
+                    onClick={() => setStep(1)}
+                  >
+                    Open Candidate Dashboard
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
       )}
 
       {activeApp && (
@@ -1214,6 +1336,12 @@ export function CandidatePortalPage() {
           onConfirm={() => void handleInitiateOrRetryPayment(activeApp.id, intents)}
         />
       )}
-    </PortalLayout>
+    </>
   );
+
+  if (user?.role === 'CANDIDATE') {
+    return <DashboardLayout title="Candidate Dashboard">{pageContent}</DashboardLayout>;
+  }
+
+  return <PublicLayout title="Candidate Registration">{pageContent}</PublicLayout>;
 }

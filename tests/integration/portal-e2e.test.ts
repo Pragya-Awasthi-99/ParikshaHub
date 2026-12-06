@@ -86,12 +86,20 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
           expect(jsText).not.toContain('parikshahub-dev-jwt-secret');
           expect(jsText).not.toContain('VITE_TEST_CONTROL_TOKEN');
           expect(jsText).not.toContain('parikshahub-test-control');
+          expect(jsText).not.toContain('Synthetic Demo Accounts');
+          expect(jsText).not.toContain('controller@parikshahub.test');
+          expect(jsText).not.toContain('scanner@parikshahub.test');
+          expect(jsText).not.toContain('evaluator@parikshahub.test');
+          expect(jsText).not.toContain('Controller@2026');
         }
       }
 
       // 2. Unauthenticated & forged-header rejection through gateway
       const unauthMe = await webJson('/api/v1/auth/me');
       expect(unauthMe.status).toBe(401);
+
+      const unauthDemo = await webJson('/api/v1/auth/demo-accounts');
+      expect(unauthDemo.status).toBe(401);
 
       const forgedAdmin = await webJson('/api/v1/evaluation/answer-keys', {
         method: 'POST',
@@ -170,6 +178,10 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(regA.status).toBe(201);
       const candACookie = extractCookieValue(regA.headers)!;
       const candAId = regA.body.candidate.id;
+
+      // Candidate session must be rejected from staff demo-accounts endpoint (403)
+      const candDemoRes = await webJson('/api/v1/auth/demo-accounts', { cookie: candACookie });
+      expect(candDemoRes.status).toBe(403);
 
       const regB = await webJson<{ candidate: { id: string; isPwd: boolean } }>('/api/v1/auth/register', {
         method: 'POST',

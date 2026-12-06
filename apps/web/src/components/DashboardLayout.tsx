@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   Award,
@@ -7,21 +7,25 @@ import {
   ClipboardCheck,
   CreditCard,
   FileCheck2,
+  FileDiff,
+  FlaskConical,
   GitBranch,
   Home,
   KeyRound,
-  LogIn,
   LogOut,
   Menu,
   PanelLeft,
-  QrCode,
   Receipt,
   ScanLine,
+  Send,
   Shield,
   UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth, type PortalRole } from '../auth/AuthContext';
+import { defaultHomeForRole, roleDisplayName } from '../lib/roles';
+import { PublicLayout } from './PublicLayout';
+import { LoadingState, StatusBadge } from './UiPrimitives';
 
 interface NavEntry {
   to: string;
@@ -37,23 +41,16 @@ function initialsOf(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1]![0]}`.toUpperCase();
 }
 
-function getNavigationGroups(role?: PortalRole): Array<{ heading: string; items: NavEntry[] }> {
+function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; items: NavEntry[] }> {
   if (role === 'CANDIDATE') {
     return [
       {
-        heading: 'Candidate Menu',
+        heading: 'Candidate Workspace',
         items: [
-          { to: '/candidate', label: 'My Application', icon: <UserCheck size={18} />, matchExact: true },
-          { to: '/candidate?section=payment', label: 'Fee Receipt', icon: <Receipt size={18} /> },
-          { to: '/candidate?section=admit-card', label: 'Admit Card & QR', icon: <CreditCard size={18} /> },
+          { to: '/candidate', label: 'Overview', icon: <UserCheck size={18} />, matchExact: true },
+          { to: '/candidate?section=payment', label: 'Payment & Fee', icon: <Receipt size={18} /> },
+          { to: '/candidate?section=admit-card', label: 'Seat & Admit Card', icon: <CreditCard size={18} /> },
           { to: '/candidate?section=results', label: 'Results & Marks', icon: <Award size={18} /> },
-        ],
-      },
-      {
-        heading: 'Public Services',
-        items: [
-          { to: '/', label: 'Portal Home', icon: <Home size={18} />, matchExact: true },
-          { to: '/verify', label: 'Verify Admit Card', icon: <QrCode size={18} /> },
         ],
       },
     ];
@@ -62,7 +59,7 @@ function getNavigationGroups(role?: PortalRole): Array<{ heading: string; items:
   if (role === 'CONTROLLER') {
     return [
       {
-        heading: 'Controller Console',
+        heading: 'Controller Workspace',
         items: [
           { to: '/controller', label: 'Overview', icon: <ClipboardCheck size={18} />, matchExact: true },
           { to: '/controller?tab=centres', label: 'Centres & Shifts', icon: <Building2 size={18} /> },
@@ -72,12 +69,9 @@ function getNavigationGroups(role?: PortalRole): Array<{ heading: string; items:
         ],
       },
       {
-        heading: 'Operations & Verification',
+        heading: 'Administration',
         items: [
-          { to: '/scanning-hub', label: 'Scanning Hub', icon: <ScanLine size={18} /> },
-          { to: '/evaluation', label: 'Evaluation', icon: <Award size={18} /> },
           { to: '/ops', label: 'System Operations', icon: <Activity size={18} /> },
-          { to: '/verify', label: 'Verify Admit Card', icon: <QrCode size={18} /> },
         ],
       },
     ];
@@ -88,71 +82,37 @@ function getNavigationGroups(role?: PortalRole): Array<{ heading: string; items:
       {
         heading: 'Scanning Operations',
         items: [
-          { to: '/scanning-hub', label: 'Sheet Ingestion', icon: <ScanLine size={18} />, matchExact: true },
-          { to: '/scanning-hub?tab=batches', label: 'Batch History', icon: <FileCheck2 size={18} /> },
-          { to: '/scanning-hub?tab=sheets', label: 'Sheet Ledger', icon: <ClipboardCheck size={18} /> },
-        ],
-      },
-      {
-        heading: 'System & Verification',
-        items: [
-          { to: '/ops', label: 'System Operations', icon: <Activity size={18} /> },
-          { to: '/verify', label: 'Verify Admit Card', icon: <QrCode size={18} /> },
+          { to: '/scanning-hub', label: 'Active Ingestion', icon: <ScanLine size={18} />, matchExact: true },
+          { to: '/scanning-hub?tab=batches', label: 'Batch Sessions', icon: <ClipboardCheck size={18} /> },
+          { to: '/scanning-hub?tab=sheets', label: 'Answer Sheets', icon: <FileCheck2 size={18} /> },
+          { to: '/scanning-hub?tab=simulator', label: 'Upload Simulator', icon: <FlaskConical size={18} /> },
         ],
       },
     ];
   }
 
-  if (role === 'EVALUATOR') {
-    return [
-      {
-        heading: 'Evaluation Board',
-        items: [
-          { to: '/evaluation', label: 'Answer Keys', icon: <KeyRound size={18} />, matchExact: true },
-          { to: '/evaluation?tab=scoring', label: 'Scoring & Jobs', icon: <ClipboardCheck size={18} /> },
-          { to: '/evaluation?tab=comparison', label: 'Merit & Diffs', icon: <Award size={18} /> },
-          { to: '/evaluation?tab=publication', label: 'Normalisation & Publish', icon: <FileCheck2 size={18} /> },
-        ],
-      },
-      {
-        heading: 'System & Verification',
-        items: [
-          { to: '/ops', label: 'System Operations', icon: <Activity size={18} /> },
-          { to: '/verify', label: 'Verify Admit Card', icon: <QrCode size={18} /> },
-        ],
-      },
-    ];
-  }
-
+  // EVALUATOR
   return [
     {
-      heading: 'Public Portals',
+      heading: 'Evaluation Workspace',
       items: [
-        { to: '/', label: 'Portal Home', icon: <Home size={18} />, matchExact: true },
-        { to: '/candidate', label: 'Candidate Portal', icon: <UserCheck size={18} /> },
-        { to: '/verify', label: 'Verify Admit Card', icon: <QrCode size={18} /> },
-      ],
-    },
-    {
-      heading: 'Board Offices (Sign-In Required)',
-      items: [
-        { to: '/controller', label: 'Controller Console', icon: <ClipboardCheck size={18} /> },
-        { to: '/scanning-hub', label: 'Scanning Hub', icon: <ScanLine size={18} /> },
-        { to: '/evaluation', label: 'Evaluation', icon: <Award size={18} /> },
-        { to: '/ops', label: 'System Operations', icon: <Activity size={18} /> },
+        { to: '/evaluation', label: 'Answer Keys (150-Q)', icon: <KeyRound size={18} />, matchExact: true },
+        { to: '/evaluation?tab=scoring', label: 'Scoring & Normalisation', icon: <Award size={18} /> },
+        { to: '/evaluation?tab=comparison', label: 'Marks Comparison', icon: <FileDiff size={18} /> },
+        { to: '/evaluation?tab=publication', label: 'Result Publication', icon: <Send size={18} /> },
       ],
     },
   ];
 }
 
-export function PortalLayout({
-  children,
+export function DashboardLayout({
   title,
+  children,
 }: {
-  children: ReactNode;
   title?: string;
+  children: ReactNode;
 }) {
-  const { user, logout } = useAuth();
+  const { user, loading, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -170,7 +130,7 @@ export function PortalLayout({
         setSidebarOpen(false);
       } else {
         setSidebarOpen(true);
-        setSidebarWidth(Math.min(Math.max(e.clientX, 210), 420));
+        setSidebarWidth(Math.min(Math.max(e.clientX, 210), 380));
       }
     };
     const onUp = () => setIsResizing(false);
@@ -197,13 +157,27 @@ export function PortalLayout({
     return () => document.removeEventListener('mousedown', onDown);
   }, [profileMenuOpen]);
 
-  async function handleLogout() {
-    setProfileMenuOpen(false);
-    await logout();
-    navigate('/');
+  // Strict separation rule: DashboardLayout never renders without an authenticated user
+  if (loading) {
+    return (
+      <PublicLayout title={title}>
+        <LoadingState label="Verifying authenticated session..." />
+      </PublicLayout>
+    );
   }
 
-  const navGroups = getNavigationGroups(user?.role);
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  async function handleLogout() {
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    await logout();
+    navigate('/', { replace: true });
+  }
+
+  const navGroups = getRoleNavigationGroups(user.role);
   const currentFullPath = `${location.pathname}${location.search}`;
 
   function isLinkActive(entry: NavEntry): boolean {
@@ -217,7 +191,7 @@ export function PortalLayout({
   }
 
   return (
-    <div className="ph-app-shell">
+    <div className="ph-app-shell" data-layout="dashboard" data-role={user.role}>
       <div
         className={`ph-mobile-backdrop${mobileMenuOpen ? ' open' : ''}`}
         onClick={() => setMobileMenuOpen(false)}
@@ -227,17 +201,21 @@ export function PortalLayout({
       <aside
         className={`ph-aside${!sidebarOpen ? ' collapsed' : ''}${mobileMenuOpen ? ' mobile-open' : ''}`}
         style={{ width: sidebarOpen ? `${sidebarWidth}px` : undefined }}
-        aria-label="Portal sidebar"
+        aria-label="Authenticated workspace navigation"
       >
         <div className="ph-aside-header">
-          <Link to="/" className="ph-brand" onClick={() => setMobileMenuOpen(false)}>
+          <Link
+            to={defaultHomeForRole(user.role)}
+            className="ph-brand"
+            onClick={() => setMobileMenuOpen(false)}
+          >
             <div className="ph-brand-mark">
               <Shield size={18} />
             </div>
             {(sidebarOpen || mobileMenuOpen) && (
               <div style={{ minWidth: 0 }}>
                 <div className="ph-brand-title">ParikshaHub</div>
-                <div className="ph-brand-sub">Saptagiri Recruitment Board</div>
+                <div className="ph-brand-sub">{roleDisplayName(user.role)}</div>
               </div>
             )}
           </Link>
@@ -301,69 +279,62 @@ export function PortalLayout({
         </div>
 
         <div className="ph-aside-footer" ref={profileRef}>
-          {user ? (
-            <>
+          <button
+            type="button"
+            className="ph-aside-profile-trigger"
+            onClick={() => setProfileMenuOpen((o) => !o)}
+            aria-expanded={profileMenuOpen}
+            aria-label="Account profile and sign out"
+          >
+            <div className="ph-avatar-circle">{initialsOf(user.fullName)}</div>
+            {sidebarOpen && (
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    color: 'var(--color-navy)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {user.fullName}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                  {roleDisplayName(user.role)}
+                </div>
+              </div>
+            )}
+          </button>
+
+          {profileMenuOpen && (
+            <div className="ph-profile-popover" role="menu">
+              <div style={{ padding: '0.5rem 0.85rem', borderBottom: '1px solid var(--color-border)' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-navy)' }}>
+                  {user.fullName}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                  {user.email}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--color-navy)', marginTop: '0.15rem', fontWeight: 600 }}>
+                  {roleDisplayName(user.role)}
+                </div>
+              </div>
+              <Link
+                to="/"
+                className="ph-popover-item"
+                onClick={() => setProfileMenuOpen(false)}
+              >
+                <Home size={15} /> Public Portal Home
+              </Link>
               <button
                 type="button"
-                className="ph-aside-profile-trigger"
-                onClick={() => setProfileMenuOpen((o) => !o)}
-                aria-expanded={profileMenuOpen}
-                aria-label="Account menu"
+                className="ph-popover-item danger"
+                onClick={() => void handleLogout()}
               >
-                <div className="ph-avatar-circle">{initialsOf(user.fullName)}</div>
-                {sidebarOpen && (
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--color-navy)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {user.fullName}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
-                      {user.role}
-                    </div>
-                  </div>
-                )}
+                <LogOut size={15} /> Sign Out
               </button>
-
-              {profileMenuOpen && (
-                <div className="ph-profile-popover" role="menu">
-                  <div style={{ padding: '0.45rem 0.85rem', borderBottom: '1px solid var(--color-border)' }}>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-navy)' }}>{user.fullName}</div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>{user.email}</div>
-                  </div>
-                  <Link
-                    to="/"
-                    className="ph-popover-item"
-                    onClick={() => setProfileMenuOpen(false)}
-                  >
-                    <Home size={15} /> Portal Home
-                  </Link>
-                  <Link
-                    to="/login"
-                    className="ph-popover-item"
-                    onClick={() => setProfileMenuOpen(false)}
-                  >
-                    <KeyRound size={15} /> Switch Account
-                  </Link>
-                  <button
-                    type="button"
-                    className="ph-popover-item danger"
-                    onClick={() => void handleLogout()}
-                  >
-                    <LogOut size={15} /> Sign Out
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div style={{ padding: sidebarOpen ? '0.75rem' : '0.6rem' }}>
-              <Link
-                to="/login"
-                className="ph-btn ph-btn-primary"
-                style={{ width: '100%' }}
-                title="Sign In or Register"
-              >
-                <LogIn size={15} />
-                {sidebarOpen && <span>Sign In / Register</span>}
-              </Link>
             </div>
           )}
         </div>
@@ -371,7 +342,7 @@ export function PortalLayout({
 
       <div className="ph-workspace">
         <div className="ph-notice-strip">
-          <strong>ParikshaHub</strong> — Saptagiri State Recruitment Board (Fictional Simulation Platform for Examination Operations &amp; Engineering Assessment)
+          <strong>ParikshaHub</strong> — Saptagiri State Recruitment Board (Authorised Session)
         </div>
 
         <header className="ph-topbar-sticky">
@@ -384,29 +355,30 @@ export function PortalLayout({
             >
               <Menu size={18} />
             </button>
-            <div style={{ fontWeight: 700, color: 'var(--color-navy)', fontSize: '0.95rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {title ?? 'ParikshaHub Examination Portal'}
+            <div
+              style={{
+                fontWeight: 700,
+                color: 'var(--color-navy)',
+                fontSize: '0.95rem',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {title ?? 'ParikshaHub Workspace'}
             </div>
           </div>
 
           <div className="ph-topbar-right">
-            <Link to="/verify" className="ph-btn ph-btn-sm">
-              <QrCode size={14} /> Verify Admit Card
-            </Link>
-            {user ? (
-              <button
-                type="button"
-                className="ph-btn ph-btn-sm"
-                onClick={() => void handleLogout()}
-                aria-label="Sign out"
-              >
-                <LogOut size={14} /> Sign Out
-              </button>
-            ) : (
-              <Link to="/login" className="ph-btn ph-btn-sm ph-btn-primary">
-                <LogIn size={14} /> Sign In / Register
-              </Link>
-            )}
+            <StatusBadge tone="info">{roleDisplayName(user.role)}</StatusBadge>
+            <button
+              type="button"
+              className="ph-btn ph-btn-sm"
+              onClick={() => void handleLogout()}
+              aria-label="Sign out"
+            >
+              <LogOut size={14} /> Sign Out
+            </button>
           </div>
         </header>
 

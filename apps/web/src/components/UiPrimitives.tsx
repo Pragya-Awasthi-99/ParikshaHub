@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { PortalRole } from '../auth/AuthContext';
+import { defaultHomeForRole } from '../lib/roles';
 
 export type BadgeTone = 'success' | 'warning' | 'error' | 'info' | 'neutral';
 
@@ -198,9 +199,15 @@ export function RoleAccessGate({
           : `Please sign in with an authorised account (${requiredRoles.join(' or ')}) to access ${portalName}. Server endpoints verify your signed session cookie directly.`}
       </p>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '1rem' }}>
-        <Link to="/login" className="ph-btn ph-btn-primary">
-          Sign In / Switch Account
-        </Link>
+        {currentRole ? (
+          <Link to={defaultHomeForRole(currentRole)} className="ph-btn ph-btn-primary">
+            Go to My Dashboard
+          </Link>
+        ) : (
+          <Link to="/login" className="ph-btn ph-btn-primary">
+            Sign In
+          </Link>
+        )}
         <Link to="/" className="ph-btn">
           Return to Portal Home
         </Link>

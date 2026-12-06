@@ -13,15 +13,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiJson, formatIst } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
   ConfirmDialog,
   DistrictSelect,
   EmptyState,
-  LoadingState,
   PaginationBar,
-  RoleAccessGate,
   SectionTabs,
   StatCard,
   StatusBadge,
@@ -442,26 +440,6 @@ export function ControllerDashboardPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <PortalLayout title="Controller Console">
-        <LoadingState />
-      </PortalLayout>
-    );
-  }
-
-  if (!user || user.role !== 'CONTROLLER') {
-    return (
-      <PortalLayout title="Controller Console">
-        <RoleAccessGate
-          requiredRoles={['CONTROLLER']}
-          currentRole={user?.role}
-          portalName="Examination Controller Console"
-        />
-      </PortalLayout>
-    );
-  }
-
   const filteredCentres = centres.filter((c) => {
     const q = centreSearch.trim().toLowerCase();
     if (!q) return true;
@@ -477,7 +455,11 @@ export function ControllerDashboardPage() {
   const syncMismatch = portalCount !== confirmedCount;
 
   return (
-    <PortalLayout title="Examination Controller Console">
+    <ProtectedWorkspace
+      title="Examination Controller Console"
+      allowedRoles={['CONTROLLER']}
+      portalName="Examination Controller Console"
+    >
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">Examination Controller Console</h1>
@@ -1063,6 +1045,6 @@ export function ControllerDashboardPage() {
         onCancel={() => setConfirmGenOpen(false)}
         onConfirm={() => void handleGenerateAdmitCards()}
       />
-    </PortalLayout>
+    </ProtectedWorkspace>
   );
 }

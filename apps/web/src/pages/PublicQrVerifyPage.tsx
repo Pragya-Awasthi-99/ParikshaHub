@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CheckCircle2, QrCode, ShieldAlert, XCircle } from 'lucide-react';
 import { apiJson, formatIst } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { PublicLayout } from '../components/PublicLayout';
 import { AlertBanner, LoadingState, StatusBadge } from '../components/UiPrimitives';
 
 interface QrVerificationResponse {
@@ -68,7 +68,7 @@ export function PublicQrVerifyPage() {
       : 'error';
 
   return (
-    <PortalLayout title="Public Admit Card QR Verification">
+    <PublicLayout title="Public Admit Card QR Verification">
       <div style={{ maxWidth: 680, margin: '0 auto' }}>
         <div className="ph-page-header">
           <div>
@@ -164,6 +164,6 @@ export function PublicQrVerifyPage() {
         {/* Unused import guard */}
         {void apiJson}
       </div>
-    </PortalLayout>
+    </PublicLayout>
   );
 }

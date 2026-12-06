@@ -11,13 +11,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiJson, formatIst } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
   EmptyState,
-  LoadingState,
   PaginationBar,
-  RoleAccessGate,
   SectionTabs,
   StatCard,
   StatusBadge,
@@ -134,7 +132,7 @@ export function ScanningHubDashboardPage() {
   const [error, setError] = useState('');
 
   const loadData = useCallback(async () => {
-    if (!user || !['SCANNING_OPERATOR', 'CONTROLLER'].includes(user.role)) return;
+    if (user?.role !== 'SCANNING_OPERATOR') return;
     try {
       const [cRes, ovRes, bRes, sRes] = await Promise.all([
         apiJson<{ items: CentreItem[] }>('/api/v1/examination/centres'),
@@ -161,7 +159,7 @@ export function ScanningHubDashboardPage() {
   }, [loadData]);
 
   useEffect(() => {
-    if (!selectedCentre) return;
+    if (!selectedCentre || user?.role !== 'SCANNING_OPERATOR') return;
     const qs = new URLSearchParams({
       centreCode: selectedCentre,
       shiftCode: selectedShift,
@@ -303,32 +301,16 @@ export function ScanningHubDashboardPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <PortalLayout title="District Scanning Hub">
-        <LoadingState />
-      </PortalLayout>
-    );
-  }
-
-  if (!user || !['SCANNING_OPERATOR', 'CONTROLLER'].includes(user.role)) {
-    return (
-      <PortalLayout title="District Scanning Hub">
-        <RoleAccessGate
-          requiredRoles={['SCANNING_OPERATOR', 'CONTROLLER']}
-          currentRole={user?.role}
-          portalName="District Scanning Hub Dashboard"
-        />
-      </PortalLayout>
-    );
-  }
-
   const filteredSheets = sheets.filter(
     (s) => !searchRoll.trim() || s.rollNumber.toLowerCase().includes(searchRoll.toLowerCase()),
   );
 
   return (
-    <PortalLayout title="District Scanning Hub">
+    <ProtectedWorkspace
+      title="District Scanning Hub"
+      allowedRoles={['SCANNING_OPERATOR']}
+      portalName="District Scanning Hub Dashboard"
+    >
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">District Scanning Hub</h1>
@@ -602,6 +584,6 @@ export function ScanningHubDashboardPage() {
           </div>
         </section>
       )}
-    </PortalLayout>
+    </ProtectedWorkspace>
   );
 }

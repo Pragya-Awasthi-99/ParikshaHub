@@ -10,13 +10,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiJson, formatIst } from '../lib/api';
-import { PortalLayout } from '../components/PortalLayout';
+import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
   ConfirmDialog,
   EmptyState,
-  LoadingState,
-  RoleAccessGate,
   SectionTabs,
   StatCard,
   StatusBadge,
@@ -194,7 +192,7 @@ export function EvaluationDashboardPage() {
   const [error, setError] = useState('');
 
   const loadState = useCallback(async () => {
-    if (!user || !['EVALUATOR', 'CONTROLLER'].includes(user.role)) return;
+    if (user?.role !== 'EVALUATOR') return;
     try {
       const qScope = encodeURIComponent(scope.trim().toUpperCase() || 'GLOBAL');
       const [ov, ak, sj, nr, pub] = await Promise.all([
@@ -379,26 +377,6 @@ export function EvaluationDashboardPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <PortalLayout>
-        <LoadingState />
-      </PortalLayout>
-    );
-  }
-
-  if (!user || !['EVALUATOR', 'CONTROLLER'].includes(user.role)) {
-    return (
-      <PortalLayout>
-        <RoleAccessGate
-          requiredRoles={['EVALUATOR', 'CONTROLLER']}
-          currentRole={user?.role}
-          portalName="Evaluation & Normalisation Dashboard"
-        />
-      </PortalLayout>
-    );
-  }
-
   const displayedQuestions = draftQuestions.filter((q) => {
     if (questionFilter === 'dropped') return q.isDropped;
     if (questionFilter === 'changed' && latestShiftKey) {
@@ -427,7 +405,11 @@ export function EvaluationDashboardPage() {
             : 'Awaiting Provisional Keys';
 
   return (
-    <PortalLayout title="Evaluation & Normalisation Board">
+    <ProtectedWorkspace
+      title="Evaluation & Normalisation Board"
+      allowedRoles={['EVALUATOR']}
+      portalName="Evaluation & Normalisation Dashboard"
+    >
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">Evaluation &amp; Normalisation Dashboard</h1>
@@ -843,6 +825,6 @@ export function EvaluationDashboardPage() {
         onCancel={() => setConfirmPublishOpen(false)}
         onConfirm={() => void handlePublishFinalResults()}
       />
-    </PortalLayout>
+    </ProtectedWorkspace>
   );
 }

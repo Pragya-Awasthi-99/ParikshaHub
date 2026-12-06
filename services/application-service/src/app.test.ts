@@ -104,4 +104,38 @@ describe('application-service foundation and fee rules', () => {
     expect(detectImageMime(jpg)).toBe('image/jpeg');
     expect(detectImageMime(txt)).toBeNull();
   });
+
+  it('blocks /api/v1/auth/demo-accounts for unauthenticated visitors and candidates', async () => {
+    const logger = createLogger('application-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const app = buildApplicationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      authService: {} as never,
+    });
+
+    const anon = await request(app).get('/api/v1/auth/demo-accounts');
+    expect(anon.status).toBe(401);
+
+    const candToken = signAuthToken(
+      { sub: 'c1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C', candidateId: 'c1' },
+      jwtSecret,
+    );
+    const candRes = await request(app)
+      .get('/api/v1/auth/demo-accounts')
+      .set('authorization', `Bearer ${candToken}`);
+    expect(candRes.status).toBe(403);
+
+    const ctrlToken = signAuthToken(
+      { sub: 's1', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+    const ctrlRes = await request(app)
+      .get('/api/v1/auth/demo-accounts')
+      .set('authorization', `Bearer ${ctrlToken}`);
+    expect(ctrlRes.status).toBe(200);
+  });
 });
