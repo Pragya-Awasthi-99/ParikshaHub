@@ -28,6 +28,8 @@
     "test:scale:s4": "vitest run tests/scale/admit-cards-900k.test.ts",
     "test:scale:s9": "vitest run tests/scale/objections-12k.test.ts",
     "test:scale:s11": "vitest run tests/scale/scoring-300k.test.ts",
+    "test:property": "vitest run tests/property/invariants-2-to-4.test.ts",
+    "test:load:results": "vitest run tests/load/result-lookup-benchmark.test.ts",
     "typecheck": "pnpm -r typecheck",
     "scenario": "pnpm --filter @parikshahub/scenario-runner start --",
     "up": "docker-compose up -d --build",

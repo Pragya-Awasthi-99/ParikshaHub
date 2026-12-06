@@ -426,16 +426,24 @@ export class ResultProjectionService {
     requestingCandidateId: string | undefined,
     bypassCandidateCheck: boolean,
   ) {
-    const latestRecord = await this.prisma.candidateResultRecord.findFirst({
-      where: { rollNumber },
-      orderBy: { keyVersion: 'desc' },
-      select: { scope: true },
-    });
-    if (!latestRecord) {
-      throw new ResultDomainError(404, 'No result record found for rollNumber');
+    const scopeCacheKey = `res:roll-scope:${rollNumber}`;
+    let scope = this.cache ? await this.cache.get(scopeCacheKey).catch(() => null) : null;
+    if (!scope) {
+      const latestRecord = await this.prisma.candidateResultRecord.findFirst({
+        where: { rollNumber },
+        orderBy: { keyVersion: 'desc' },
+        select: { scope: true },
+      });
+      if (!latestRecord) {
+        throw new ResultDomainError(404, 'No result record found for rollNumber');
+      }
+      scope = latestRecord.scope;
+      if (this.cache) {
+        await this.cache.set(scopeCacheKey, scope, { EX: 300 }).catch(() => undefined);
+      }
     }
 
-    const publishedRun = await this.resolveActivePublishedRun(latestRecord.scope);
+    const publishedRun = await this.resolveActivePublishedRun(scope);
     if (!publishedRun) {
       throw new ResultDomainError(403, 'Results have not been published yet');
     }
