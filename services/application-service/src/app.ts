@@ -32,6 +32,7 @@ const registerAuthSchema = z.object({
   fullName: z.string().min(2).max(120),
   dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   category: z.enum(['GENERAL', 'OBC', 'EWS', 'SC', 'ST', 'PWD']),
+  isPwd: z.boolean().optional(),
   requiresGroundFloor: z.boolean().optional(),
   requiresScribe: z.boolean().optional(),
   password: z.string().min(6).max(100),
@@ -48,6 +49,7 @@ const registerCandidateSchema = z.object({
   fullName: z.string().min(2).max(120),
   dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   category: z.enum(['GENERAL', 'OBC', 'EWS', 'SC', 'ST', 'PWD']),
+  isPwd: z.boolean().optional(),
   requiresGroundFloor: z.boolean().optional(),
   requiresScribe: z.boolean().optional(),
 });
@@ -180,6 +182,18 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
       asyncRoute(async (_req, res) => {
         const summary = await svc.getDashboardSummary();
         res.json(summary);
+      }),
+    );
+
+    app.get(
+      '/api/v1/applications/payment-ledger',
+      requireAuthRoles(['CONTROLLER', 'SCANNING_OPERATOR', 'EVALUATOR'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const page = Number(req.query.page ?? 1) || 1;
+        const limit = Number(req.query.limit ?? 25) || 25;
+        const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+        const out = await svc.listPaymentLedger({ page, limit, search });
+        res.json(out);
       }),
     );
 

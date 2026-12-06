@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Award,
   CheckCircle2,
@@ -16,6 +17,7 @@ import {
   EmptyState,
   LoadingState,
   RoleAccessGate,
+  SectionTabs,
   StatCard,
   StatusBadge,
 } from '../components/UiPrimitives';
@@ -156,7 +158,15 @@ function questionsEqual(a: QuestionDraft, b: QuestionDraft | undefined): boolean
 
 export function EvaluationDashboardPage() {
   const { user, loading } = useAuth();
-  const [tab, setTab] = useState<EvalTab>('keys');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const tab: EvalTab =
+    rawTab === 'scoring' || rawTab === 'comparison' || rawTab === 'publication' ? rawTab : 'keys';
+
+  function setTab(next: EvalTab) {
+    setSearchParams(next === 'keys' ? {} : { tab: next });
+  }
+
   const [scope, setScope] = useState('GLOBAL');
   const [shiftCode, setShiftCode] = useState('SHIFT_1');
 
@@ -417,7 +427,7 @@ export function EvaluationDashboardPage() {
             : 'Awaiting Provisional Keys';
 
   return (
-    <PortalLayout>
+    <PortalLayout title="Evaluation & Normalisation Board">
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">Evaluation &amp; Normalisation Dashboard</h1>
@@ -438,27 +448,21 @@ export function EvaluationDashboardPage() {
         </div>
       </div>
 
+      <SectionTabs<EvalTab>
+        activeTab={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'keys', label: '150-Q Answer Keys', icon: <KeyRound size={15} /> },
+          { id: 'scoring', label: 'Scoring & Normalisation', icon: <Award size={15} /> },
+          { id: 'comparison', label: 'Marks Comparison', icon: <FileDiff size={15} /> },
+          { id: 'publication', label: 'Result Publication', icon: <Send size={15} /> },
+        ]}
+      />
+
       {error && <AlertBanner tone="error">{error}</AlertBanner>}
       {msg && <AlertBanner tone="success">{msg}</AlertBanner>}
 
-      <div className="ph-portal-layout">
-        <aside className="ph-sidebar" aria-label="Evaluation sections">
-          <div className="ph-sidebar-title">Evaluation Workspace</div>
-          <button type="button" className={`ph-sidebar-btn${tab === 'keys' ? ' active' : ''}`} onClick={() => setTab('keys')}>
-            <KeyRound size={16} /> 150-Q Answer Keys
-          </button>
-          <button type="button" className={`ph-sidebar-btn${tab === 'scoring' ? ' active' : ''}`} onClick={() => setTab('scoring')}>
-            <Award size={16} /> Scoring &amp; Normalisation
-          </button>
-          <button type="button" className={`ph-sidebar-btn${tab === 'comparison' ? ' active' : ''}`} onClick={() => setTab('comparison')}>
-            <FileDiff size={16} /> Marks Comparison
-          </button>
-          <button type="button" className={`ph-sidebar-btn${tab === 'publication' ? ' active' : ''}`} onClick={() => setTab('publication')}>
-            <Send size={16} /> Result Publication
-          </button>
-        </aside>
-
-        <div>
+      <div>
           {tab === 'keys' && (
             <section className="ph-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
@@ -815,7 +819,6 @@ export function EvaluationDashboardPage() {
             </section>
           )}
         </div>
-      </div>
 
       <ConfirmDialog
         open={confirmKeyOpen}

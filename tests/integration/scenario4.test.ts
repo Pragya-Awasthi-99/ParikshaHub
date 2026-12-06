@@ -36,26 +36,21 @@ async function waitForEligible(appId: string) {
 
 describe('Scenario 4: Crash-resilient admit card generation (live stack + worker kill)', () => {
   it('uploads photo, allocates seat, survives worker kill mid-batch without gaps/duplicates, enforces candidate download isolation, and verifies QR without PII', { timeout: 90_000 }, async () => {
-    const tag = randomUUID().slice(0, 8);
+    const tag = randomUUID().slice(0, 8).toUpperCase();
+    const s4District = `S4D-${tag}`;
     const authHeaders = {
       'content-type': 'application/json',
       'x-test-control-token': TOKEN,
     };
 
-    const reset = await fetch(`${EXAM_URL}/internal/examination/reset`, {
-      method: 'POST',
-      headers: authHeaders,
-    });
-    expect(reset.status).toBe(200);
-
-    // 1. Provision centre with capacity for batch
+    // 1. Provision isolated centre with capacity for batch (non-destructive; preserves manual data)
     const centreRes = await fetch(`${EXAM_URL}/api/v1/examination/centres`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        code: `D01-S4-${tag}`,
-        name: 'Scenario 4 Exam Centre',
-        districtCode: 'D01',
+        code: `S4-${tag}`,
+        name: `Scenario 4 Exam Centre ${tag}`,
+        districtCode: s4District,
         shifts: [
           {
             shiftCode: 'SHIFT_1',
@@ -132,9 +127,9 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         candidateId: cand.id,
-        districtPref1: 'D01',
-        districtPref2: 'D02',
-        districtPref3: 'D03',
+        districtPref1: s4District,
+        districtPref2: `S4B-${tag}`,
+        districtPref3: `S4C-${tag}`,
       }),
     });
     expect(appRes.status).toBe(201);
@@ -150,9 +145,9 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
       fullName: `Bulk Candidate ${i}`,
       dob: '1998-01-01',
       photoKey: photoBody.photoKey,
-      districtPref1: 'D01',
-      districtPref2: 'D02',
-      districtPref3: 'D03',
+      districtPref1: s4District,
+      districtPref2: `S4B-${tag}`,
+      districtPref3: `S4C-${tag}`,
       requiresGroundFloor: false,
       requiresScribe: false,
       submittedAt: nowIso,
@@ -165,21 +160,23 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
     });
     expect(bulkRes.status).toBe(201);
 
-    // 4. Allocate all 80 seats
+    // 4. Allocate all 80 seats incrementally without wiping existing records
     const allocReq = await fetch(`${EXAM_URL}/api/v1/examination/allocations/run`, {
       method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ incremental: true }),
     });
     expect(allocReq.status).toBe(202);
     const allocQueued = (await allocReq.json()) as { id: string };
     const allocDone = await waitForAllocationRun(allocQueued.id);
     expect(allocDone.status).toBe('COMPLETED');
-    expect(allocDone.allocatedCount).toBe(80);
+    expect(allocDone.allocatedCount).toBeGreaterThanOrEqual(80);
 
-    // 5. Trigger bulk admit card generation
+    // 5. Trigger bulk admit card generation scoped to isolated s4District
     const genRes = await fetch(`${EXAM_URL}/api/v1/examination/admit-cards/generate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ allocationRunId: allocQueued.id }),
+      body: JSON.stringify({ allocationRunId: allocQueued.id, districtCode: s4District }),
     });
     expect(genRes.status).toBe(202);
     const genBody = (await genRes.json()) as {
@@ -235,11 +232,11 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
     expect(finalBatch!.issuedCount).toBe(80);
     expect(finalBatch!.pendingCount).toBe(0);
 
-    // 7. Re-triggering generation must be idempotent (0 new cards queued)
+    // 7. Re-triggering generation for s4District must be idempotent (0 new cards queued)
     const regenRes = await fetch(`${EXAM_URL}/api/v1/examination/admit-cards/generate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ districtCode: s4District }),
     });
     const regenBody = (await regenRes.json()) as { queuedCount: number };
     expect(regenBody.queuedCount).toBe(0);

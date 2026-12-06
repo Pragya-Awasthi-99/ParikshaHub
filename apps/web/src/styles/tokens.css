@@ -25,7 +25,10 @@
   --color-error: #DC2626;
   --color-error-bg: #FEF2F2;
 
-  /* Spacing & Radius */
+  /* Layout & Spacing Tokens */
+  --sidebar-width: 256px;
+  --sidebar-collapsed-width: 76px;
+  --header-height: 64px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;

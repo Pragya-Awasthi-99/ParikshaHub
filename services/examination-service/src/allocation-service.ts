@@ -672,11 +672,21 @@ export class ExaminationAllocationService {
   private buildAllocationWhere(
     centreCode?: string,
     search?: string,
+    shiftCode?: string,
+    status?: string,
   ): Prisma.SeatAllocationWhereInput {
     const cleanSearch = search?.trim();
     const numericSeat = cleanSearch && /^\d+$/.test(cleanSearch) ? Number(cleanSearch) : null;
     return {
-      ...(centreCode ? { centreShift: { centre: { code: centreCode } } } : {}),
+      ...(status ? { status } : {}),
+      ...(centreCode || shiftCode
+        ? {
+            centreShift: {
+              ...(centreCode ? { centre: { code: centreCode } } : {}),
+              ...(shiftCode ? { shiftCode } : {}),
+            },
+          }
+        : {}),
       ...(cleanSearch
         ? {
             OR: [
@@ -689,11 +699,18 @@ export class ExaminationAllocationService {
     };
   }
 
-  async listAllocations(limit = 100, centreCode?: string, search?: string, page = 1) {
+  async listAllocations(
+    limit = 100,
+    centreCode?: string,
+    search?: string,
+    page = 1,
+    shiftCode?: string,
+    status?: string,
+  ) {
     const take = Math.min(Math.max(limit, 1), 500);
     const skip = (Math.max(page, 1) - 1) * take;
-    return this.prisma.seatAllocation.findMany({
-      where: this.buildAllocationWhere(centreCode, search),
+    const rows = await this.prisma.seatAllocation.findMany({
+      where: this.buildAllocationWhere(centreCode, search, shiftCode, status),
       skip,
       take,
       orderBy: { rollNumber: 'asc' },
@@ -703,11 +720,43 @@ export class ExaminationAllocationService {
         },
       },
     });
+    const appIds = rows.map((r) => r.applicationId);
+    const applicants =
+      appIds.length > 0
+        ? await this.prisma.eligibleApplicant.findMany({
+            where: { applicationId: { in: appIds } },
+            select: {
+              applicationId: true,
+              applicationNumber: true,
+              fullName: true,
+              requiresGroundFloor: true,
+              requiresScribe: true,
+            },
+          })
+        : [];
+    const applicantMap = new Map(applicants.map((a) => [a.applicationId, a]));
+
+    return rows.map((r) => {
+      const app = applicantMap.get(r.applicationId);
+      const reqGf = app?.requiresGroundFloor ?? false;
+      const reqScribe = app?.requiresScribe ?? false;
+      const allocatedGroundFloor = reqGf && r.centreShift.groundFloorSeats > 0;
+      const allocatedScribe = reqScribe && r.centreShift.scribeSeats > 0;
+      return {
+        ...r,
+        applicationNumber: app?.applicationNumber ?? null,
+        fullName: app?.fullName ?? null,
+        requiresGroundFloor: reqGf,
+        requiresScribe: reqScribe,
+        allocatedGroundFloor,
+        allocatedScribe,
+      };
+    });
   }
 
-  async countAllocations(centreCode?: string, search?: string) {
+  async countAllocations(centreCode?: string, search?: string, shiftCode?: string, status?: string) {
     return this.prisma.seatAllocation.count({
-      where: this.buildAllocationWhere(centreCode, search),
+      where: this.buildAllocationWhere(centreCode, search, shiftCode, status),
     });
   }
 
@@ -716,6 +765,7 @@ export class ExaminationAllocationService {
       centres,
       shifts,
       eligibleTotal,
+      portalEligibleCount,
       eligiblePending,
       allocatedCount,
       unallocatedCount,
@@ -735,6 +785,9 @@ export class ExaminationAllocationService {
         },
       }),
       this.prisma.eligibleApplicant.count(),
+      this.prisma.eligibleApplicant.count({
+        where: { applicationNumber: { startsWith: 'PH2026-' } },
+      }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ELIGIBLE' } }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ALLOCATED' } }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'UNALLOCATED' } }),
@@ -763,6 +816,8 @@ export class ExaminationAllocationService {
       groundFloorCapacity: capacity.groundFloorSeats,
       scribeCapacity: capacity.scribeSeats,
       eligibleTotal,
+      portalEligibleCount,
+      testSeededEligibleCount: Math.max(eligibleTotal - portalEligibleCount, 0),
       eligiblePending,
       allocatedCount,
       unallocatedCount,

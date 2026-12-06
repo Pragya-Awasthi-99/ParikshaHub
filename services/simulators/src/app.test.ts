@@ -120,4 +120,78 @@ describe('simulators foundation and payment gateway', () => {
     expect(patch.body.scanningHub.abortUploadAfterChunks).toBe(3);
     expect(patch.body.scanningHub.simulateChunkDrop).toBe(true);
   });
+
+  it('resolves ACTIVE SeatAllocation rows filtered by shiftCode when rollNumbers is omitted', async () => {
+    const http = await import('node:http');
+    const examServer = http.createServer((req, res) => {
+      if (req.url?.startsWith('/api/v1/examination/allocations')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            items: [
+              { rollNumber: 'PH26-D01-C201-S1-0001', status: 'ACTIVE', centreShift: { shiftCode: 'SHIFT_1' } },
+              { rollNumber: 'PH26-D01-C201-S2-0001', status: 'ACTIVE', centreShift: { shiftCode: 'SHIFT_2' } },
+              { rollNumber: 'PH26-D01-C201-S1-0099', status: 'CANCELLED', centreShift: { shiftCode: 'SHIFT_1' } },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    let seenRollNumbers: string[] = [];
+    const evalServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (req.url === '/api/v1/evaluation/batches/init') {
+          res.writeHead(201, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ session: { id: 'batch-1' }, resumed: false, duplicateOfBatchId: null, uploadedRollNumbers: [] }));
+          return;
+        }
+        if (req.url === '/api/v1/evaluation/batches/batch-1/sheets') {
+          seenRollNumbers.push(body.rollNumber);
+          res.writeHead(201, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ outcome: 'STORED', deduplicated: false }));
+          return;
+        }
+        if (req.url === '/api/v1/evaluation/batches/batch-1/complete') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ status: 'COMPLETED' }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+
+    await new Promise<void>((r) => examServer.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => evalServer.listen(0, '127.0.0.1', r));
+    try {
+      const examPort = (examServer.address() as { port: number }).port;
+      const evalPort = (evalServer.address() as { port: number }).port;
+      const app = buildSimulatorsApp({
+        logger: createLogger('simulators-test', 'error'),
+        departmentWebhookSecret: 'secret',
+        smsRateLimitPerSec: 100,
+        testControls: { enableTestControls: true, testControlToken: token },
+        examinationUrl: `http://127.0.0.1:${examPort}`,
+        evaluationUrl: `http://127.0.0.1:${evalPort}`,
+      });
+
+      const res = await request(app).post('/simulators/scanning-hub/upload-batch').send({
+        hubCode: 'HUB-1',
+        batchKey: 'MANUAL-BATCH-001',
+        examScope: 'MANUAL-DEMO-01',
+        centreCode: 'D01-C201',
+        shiftCode: 'SHIFT_1',
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.uploadedRollNumbers).toEqual(['PH26-D01-C201-S1-0001']);
+      expect(seenRollNumbers).toEqual(['PH26-D01-C201-S1-0001']);
+    } finally {
+      examServer.close();
+      evalServer.close();
+    }
+  });
 });

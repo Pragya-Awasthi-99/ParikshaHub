@@ -49,6 +49,7 @@ model Candidate {
   fullName            String       @map("full_name")
   dob                 DateTime     @db.Date
   category            String
+  isPwd               Boolean      @default(false) @map("is_pwd")
   requiresGroundFloor Boolean      @default(false) @map("requires_ground_floor")
   requiresScribe      Boolean      @default(false) @map("requires_scribe")
   photoKey            String?      @map("photo_key")

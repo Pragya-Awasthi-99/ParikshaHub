@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
 import { AuthProvider } from './auth/AuthContext';
-import { RoleAccessGate } from './components/UiPrimitives';
+import { DistrictSelect, RoleAccessGate, SectionTabs } from './components/UiPrimitives';
 import { formatIst, formatIstDate } from './lib/api';
 
 function renderRoute(initialEntry: string): string {
@@ -17,9 +17,11 @@ function renderRoute(initialEntry: string): string {
 }
 
 describe('@parikshahub/web portal routes and utilities', () => {
-  it('renders the public institutional landing page at /', () => {
+  it('renders the public institutional landing page with collapsible sidebar shell at /', () => {
     const html = renderRoute('/');
     expect(html).toContain('ParikshaHub');
+    expect(html).toContain('ph-app-shell');
+    expect(html).toContain('ph-aside');
     expect(html).toContain('Candidate Portal');
     expect(html).toContain('Verify Admit Card');
   });
@@ -47,6 +49,30 @@ describe('@parikshahub/web portal routes and utilities', () => {
     expect(html).toContain('Authorised Access Required');
     expect(html).toContain('CONTROLLER');
     expect(html).toContain('CANDIDATE');
+  });
+
+  it('renders district dropdown and section tabs primitives', () => {
+    const html = renderToStaticMarkup(
+      <>
+        <DistrictSelect
+          label="District"
+          value="D01"
+          onChange={() => undefined}
+          extraDistricts={['D12']}
+        />
+        <SectionTabs
+          tabs={[
+            { id: 'overview', label: 'Overview' },
+            { id: 'payments', label: 'Payment Ledger' },
+          ]}
+          activeTab="payments"
+          onChange={() => undefined}
+        />
+      </>,
+    );
+    expect(html).toContain('<select');
+    expect(html).toContain('D12');
+    expect(html).toContain('Payment Ledger');
   });
 
   it('formats UTC timestamps explicitly in IST', () => {

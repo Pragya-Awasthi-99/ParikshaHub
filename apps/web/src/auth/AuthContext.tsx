@@ -46,6 +46,7 @@ export interface CandidateProfile {
   fullName: string;
   dob: string;
   category: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+  isPwd?: boolean;
   requiresGroundFloor: boolean;
   requiresScribe: boolean;
   photoKey: string | null;
@@ -64,6 +65,7 @@ interface AuthContextValue {
     fullName: string;
     dob: string;
     category: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+    isPwd: boolean;
     requiresGroundFloor: boolean;
     requiresScribe: boolean;
     password: string;

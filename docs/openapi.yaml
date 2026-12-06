@@ -64,6 +64,12 @@ paths:
       responses:
         "200":
           description: Application and gateway intent summary
+  /api/v1/applications/payment-ledger:
+    get:
+      summary: Paginated technical payment gateway intent ledger (staff JWT required)
+      responses:
+        "200":
+          description: PaymentIntent records with idempotencyKey, gatewayTxnId, callbackStatus, and reconciliationNote
   /api/v1/candidates:
     post:
       summary: Register a candidate profile
@@ -80,6 +86,7 @@ paths:
                 fullName: { type: string }
                 dob: { type: string, format: date }
                 category: { type: string, enum: [GENERAL, OBC, EWS, SC, ST, PWD] }
+                isPwd: { type: boolean }
                 requiresGroundFloor: { type: boolean }
                 requiresScribe: { type: boolean }
       responses:
@@ -268,10 +275,10 @@ paths:
           description: Allocation run status
   /api/v1/examination/allocations:
     get:
-      summary: List allocated seats (paginated/capped)
+      summary: List allocated seats with server-side centreCode, shiftCode, status, search, and page/limit pagination (returns matchedPreference and verified seat capabilities)
       responses:
         "200":
-          description: Seat allocations
+          description: Paginated seat allocations with totalCount, totalPages, and hasMore
   /api/v1/examination/allocations/by-application/{applicationId}:
     get:
       summary: Get seat allocation or unallocated status for an application

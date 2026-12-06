@@ -425,34 +425,68 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
       input.batchKey ??
       `${input.hubCode}-${input.centreCode}-${input.shiftCode}-${input.seed}`;
 
+    const forwardedAuthHeaders: Record<string, string> = {};
+    if (typeof req.headers.authorization === 'string') {
+      forwardedAuthHeaders.authorization = req.headers.authorization;
+    }
+    if (typeof req.headers.cookie === 'string') {
+      forwardedAuthHeaders.cookie = req.headers.cookie;
+    }
+
     let rollNumbers = input.rollNumbers ? [...input.rollNumbers] : [];
     if (rollNumbers.length === 0) {
-      const allocRes = await fetch(
-        `${examinationUrl}/api/v1/examination/allocations?centreCode=${encodeURIComponent(
-          input.centreCode,
-        )}&limit=${input.limit}`,
-        { signal: AbortSignal.timeout(8000) },
-      );
-      if (!allocRes.ok) {
-        res.status(502).json({
-          error: `Failed to fetch allocated roll numbers from examination-service: HTTP ${allocRes.status}`,
+      const pageSize = Math.min(input.limit, 100);
+      let page = 1;
+      while (rollNumbers.length < input.limit) {
+        const qs = new URLSearchParams({
+          centreCode: input.centreCode,
+          shiftCode: input.shiftCode,
+          status: 'ACTIVE',
+          limit: String(pageSize),
+          page: String(page),
         });
-        return;
+        const allocRes = await fetch(
+          `${examinationUrl}/api/v1/examination/allocations?${qs.toString()}`,
+          {
+            headers: forwardedAuthHeaders,
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        if (!allocRes.ok) {
+          res.status(502).json({
+            error: `Failed to fetch allocated roll numbers from examination-service: HTTP ${allocRes.status}`,
+          });
+          return;
+        }
+        const allocJson = (await allocRes.json()) as {
+          hasMore?: boolean;
+          totalPages?: number;
+          items: Array<{
+            rollNumber: string;
+            status: string;
+            centreShift?: { shiftCode: string };
+          }>;
+        };
+        const pageRolls = allocJson.items
+          .filter(
+            (item) =>
+              (item.status === 'ACTIVE' || item.status === 'ALLOCATED') &&
+              (!item.centreShift?.shiftCode || item.centreShift.shiftCode === input.shiftCode),
+          )
+          .map((item) => item.rollNumber);
+        for (const r of pageRolls) {
+          if (rollNumbers.length >= input.limit) break;
+          rollNumbers.push(r);
+        }
+        const hasMore =
+          typeof allocJson.hasMore === 'boolean'
+            ? allocJson.hasMore
+            : typeof allocJson.totalPages === 'number'
+              ? page < allocJson.totalPages
+              : false;
+        if (!hasMore || allocJson.items.length === 0) break;
+        page += 1;
       }
-      const allocJson = (await allocRes.json()) as {
-        items: Array<{
-          rollNumber: string;
-          status: string;
-          centreShift?: { shiftCode: string };
-        }>;
-      };
-      rollNumbers = allocJson.items
-        .filter(
-          (item) =>
-            item.status === 'ALLOCATED' &&
-            (!item.centreShift?.shiftCode || item.centreShift.shiftCode === input.shiftCode),
-        )
-        .map((item) => item.rollNumber);
     }
 
     if (rollNumbers.length === 0) {

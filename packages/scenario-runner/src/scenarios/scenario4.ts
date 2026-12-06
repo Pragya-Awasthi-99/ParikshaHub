@@ -17,7 +17,8 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
   const appBase = ctx.endpoints.application;
   const examBase = ctx.endpoints.examination;
   const workerContainer = process.env.EXAM_WORKER_CONTAINER ?? 'pariskhahub-examination-worker-1';
-  const tag = `${Date.now().toString(36)}-${Math.floor(ctx.rand() * 1_000_000).toString(36)}`;
+  const tag = `${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.floor(ctx.rand() * 0xffff).toString(36).toUpperCase()}`;
+  const s4District = `S4D-${tag}`;
   const authHeaders = {
     'content-type': 'application/json',
     'x-correlation-id': ctx.correlationId,
@@ -25,18 +26,13 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
   };
 
   try {
-    await jsonFetch(`${examBase}/internal/examination/reset`, {
-      method: 'POST',
-      headers: authHeaders,
-    });
-
     await jsonFetch(`${examBase}/api/v1/examination/centres`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
       body: JSON.stringify({
-        code: `D01-S4-${tag}`,
-        name: 'Scenario 4 Recovery Centre',
-        districtCode: 'D01',
+        code: `S4R-${tag}`,
+        name: `Scenario 4 Recovery Centre ${tag}`,
+        districtCode: s4District,
         shifts: [
           {
             shiftCode: 'SHIFT_1',
@@ -100,9 +96,9 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
       headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
       body: JSON.stringify({
         candidateId: cand.body.id,
-        districtPref1: 'D01',
-        districtPref2: 'D02',
-        districtPref3: 'D03',
+        districtPref1: s4District,
+        districtPref2: `S4B-${tag}`,
+        districtPref3: `S4C-${tag}`,
       }),
     });
 
@@ -128,9 +124,9 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
       fullName: `Runner Candidate ${i}`,
       dob: '1997-07-07',
       photoKey: photo.body.photoKey,
-      districtPref1: 'D01',
-      districtPref2: 'D02',
-      districtPref3: 'D03',
+      districtPref1: s4District,
+      districtPref2: `S4B-${tag}`,
+      districtPref3: `S4C-${tag}`,
       requiresGroundFloor: false,
       requiresScribe: false,
       submittedAt: nowIso,
@@ -144,7 +140,8 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
 
     const allocReq = await jsonFetch<{ id: string }>(`${examBase}/api/v1/examination/allocations/run`, {
       method: 'POST',
-      headers: { 'x-correlation-id': ctx.correlationId },
+      headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
+      body: JSON.stringify({ incremental: true }),
     });
     for (let i = 0; i < 60; i += 1) {
       const run = await jsonFetch<{ status: string }>(`${examBase}/api/v1/examination/allocations/runs/${allocReq.body.id}`);
@@ -158,7 +155,7 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
-        body: JSON.stringify({ allocationRunId: allocReq.body.id }),
+        body: JSON.stringify({ allocationRunId: allocReq.body.id, districtCode: s4District }),
       },
     );
     const batchId = gen.body.batchRun.id;

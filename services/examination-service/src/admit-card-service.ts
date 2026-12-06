@@ -26,39 +26,74 @@ export class AdmitCardService {
     private readonly processingDelayMs = 0,
   ) {}
 
-  async startBatchGeneration(correlationId: string, allocationRunId?: string) {
+  async startBatchGeneration(
+    correlationId: string,
+    allocationRunId?: string,
+    districtCode?: string,
+  ) {
     const now = await this.clock.now();
+    const cleanDistrict = districtCode?.trim().toUpperCase();
 
     return this.prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260401)`;
 
-        const pendingAllocations = await tx.$queryRaw<
-          Array<{
-            application_id: string;
-            candidate_id: string;
-            roll_number: string;
-            max_version: number | null;
-          }>
-        >`
-          SELECT
-            sa.application_id,
-            sa.candidate_id,
-            sa.roll_number,
-            (
-              SELECT MAX(ac_prev.card_version)
-              FROM admit_cards ac_prev
-              WHERE ac_prev.application_id = sa.application_id
-            ) AS max_version
-          FROM seat_allocations sa
-          WHERE sa.status = 'ACTIVE'
-            AND NOT EXISTS (
-              SELECT 1 FROM admit_cards ac_active
-              WHERE ac_active.application_id = sa.application_id
-                AND ac_active.status IN ('PENDING', 'ISSUED')
-            )
-          ORDER BY sa.roll_number ASC
-        `;
+        const pendingAllocations = cleanDistrict
+          ? await tx.$queryRaw<
+              Array<{
+                application_id: string;
+                candidate_id: string;
+                roll_number: string;
+                max_version: number | null;
+              }>
+            >`
+              SELECT
+                sa.application_id,
+                sa.candidate_id,
+                sa.roll_number,
+                (
+                  SELECT MAX(ac_prev.card_version)
+                  FROM admit_cards ac_prev
+                  WHERE ac_prev.application_id = sa.application_id
+                ) AS max_version
+              FROM seat_allocations sa
+              JOIN centre_shifts cs ON cs.id = sa.centre_shift_id
+              JOIN exam_centres ec ON ec.id = cs.centre_id
+              WHERE sa.status = 'ACTIVE'
+                AND ec.district_code = ${cleanDistrict}
+                AND NOT EXISTS (
+                  SELECT 1 FROM admit_cards ac_active
+                  WHERE ac_active.application_id = sa.application_id
+                    AND ac_active.status IN ('PENDING', 'ISSUED')
+                )
+              ORDER BY sa.roll_number ASC
+            `
+          : await tx.$queryRaw<
+              Array<{
+                application_id: string;
+                candidate_id: string;
+                roll_number: string;
+                max_version: number | null;
+              }>
+            >`
+              SELECT
+                sa.application_id,
+                sa.candidate_id,
+                sa.roll_number,
+                (
+                  SELECT MAX(ac_prev.card_version)
+                  FROM admit_cards ac_prev
+                  WHERE ac_prev.application_id = sa.application_id
+                ) AS max_version
+              FROM seat_allocations sa
+              WHERE sa.status = 'ACTIVE'
+                AND NOT EXISTS (
+                  SELECT 1 FROM admit_cards ac_active
+                  WHERE ac_active.application_id = sa.application_id
+                    AND ac_active.status IN ('PENDING', 'ISSUED')
+                )
+              ORDER BY sa.roll_number ASC
+            `;
 
         if (pendingAllocations.length === 0) {
           const activeAllocCount = await tx.seatAllocation.count({

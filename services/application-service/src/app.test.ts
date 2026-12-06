@@ -62,13 +62,37 @@ describe('application-service foundation and fee rules', () => {
     expect(ok.body.totalCandidates).toBe(4);
   });
 
-  it('determines fee waiver eligibility strictly by category', () => {
+  it('determines fee waiver eligibility by category or independent PwD status', () => {
     expect(isFeeWaiverEligible('PWD')).toBe(true);
     expect(isFeeWaiverEligible('SC')).toBe(true);
     expect(isFeeWaiverEligible('ST')).toBe(true);
     expect(isFeeWaiverEligible('GENERAL')).toBe(false);
     expect(isFeeWaiverEligible('OBC')).toBe(false);
     expect(isFeeWaiverEligible('EWS')).toBe(false);
+    expect(isFeeWaiverEligible('GENERAL', true)).toBe(true);
+    expect(isFeeWaiverEligible('OBC', true)).toBe(true);
+  });
+
+  it('rejects scribe accommodation requests without PwD declaration', async () => {
+    const { ApplicationPaymentService } = await import('./payment-service');
+    const svc = new ApplicationPaymentService(
+      {} as never,
+      {} as never,
+      new InjectableClock('system'),
+      createLogger('application-service-test', 'error'),
+      'http://localhost:4001',
+    );
+    await expect(
+      svc.registerCandidate({
+        email: 'no-pwd@parikshahub.test',
+        phone: '9999900001',
+        fullName: 'Test Candidate',
+        dob: '1999-01-01',
+        category: 'GENERAL',
+        isPwd: false,
+        requiresScribe: true,
+      }),
+    ).rejects.toThrow('Scribe accommodation requires Person with Benchmark Disability (PwD) eligibility');
   });
 
   it('validates PNG and JPEG magic bytes for photo uploads', () => {

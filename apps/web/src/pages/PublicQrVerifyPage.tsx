@@ -68,7 +68,7 @@ export function PublicQrVerifyPage() {
       : 'error';
 
   return (
-    <PortalLayout>
+    <PortalLayout title="Public Admit Card QR Verification">
       <div style={{ maxWidth: 680, margin: '0 auto' }}>
         <div className="ph-page-header">
           <div>

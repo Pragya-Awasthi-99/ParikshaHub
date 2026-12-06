@@ -27,6 +27,7 @@ export interface RegisterCandidateInput {
   fullName: string;
   dob: string;
   category: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+  isPwd?: boolean;
   requiresGroundFloor?: boolean;
   requiresScribe?: boolean;
 }
@@ -47,8 +48,8 @@ export interface CallbackInput {
   sentAt?: string;
 }
 
-export function isFeeWaiverEligible(category: string): boolean {
-  return (WAIVER_ELIGIBLE_CATEGORIES as readonly string[]).includes(category);
+export function isFeeWaiverEligible(category: string, isPwd = false): boolean {
+  return isPwd || (WAIVER_ELIGIBLE_CATEGORIES as readonly string[]).includes(category);
 }
 
 function buildPaymentConfirmedOutboxData(params: {
@@ -246,6 +247,13 @@ export class ApplicationPaymentService {
   }
 
   async registerCandidate(input: RegisterCandidateInput) {
+    const effectiveIsPwd = Boolean(input.isPwd || input.category === 'PWD');
+    if (input.requiresScribe && !effectiveIsPwd) {
+      throw new DomainError(
+        400,
+        'Scribe accommodation requires Person with Benchmark Disability (PwD) eligibility',
+      );
+    }
     try {
       const candidate = await this.prisma.candidate.create({
         data: {
@@ -254,6 +262,7 @@ export class ApplicationPaymentService {
           fullName: input.fullName.trim(),
           dob: new Date(input.dob),
           category: input.category,
+          isPwd: effectiveIsPwd,
           requiresGroundFloor: input.requiresGroundFloor ?? false,
           requiresScribe: input.requiresScribe ?? false,
         },
@@ -303,7 +312,7 @@ export class ApplicationPaymentService {
         });
       }
 
-      const waiver = isFeeWaiverEligible(candidate.category);
+      const waiver = isFeeWaiverEligible(candidate.category, candidate.isPwd);
       const feeAmountInr = waiver ? 0 : EXAM_FEE_INR;
       const applicationNumber = `PH2026-${randomUUID().slice(0, 8).toUpperCase()}`;
 
@@ -847,6 +856,50 @@ export class ApplicationPaymentService {
       waiverApplications,
       pendingGatewayIntents,
       failedGatewayIntents,
+    };
+  }
+
+  async listPaymentLedger(params: { page?: number; limit?: number; search?: string }) {
+    const page = Math.max(params.page ?? 1, 1);
+    const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
+    const cleanSearch = params.search?.trim();
+    const where: Prisma.PaymentIntentWhereInput = cleanSearch
+      ? {
+          OR: [
+            { merchantTxnRef: { contains: cleanSearch, mode: 'insensitive' } },
+            { gatewayTxnId: { contains: cleanSearch, mode: 'insensitive' } },
+            { status: { contains: cleanSearch, mode: 'insensitive' } },
+            { application: { applicationNumber: { contains: cleanSearch, mode: 'insensitive' } } },
+          ],
+        }
+      : {};
+
+    const [items, totalCount] = await Promise.all([
+      this.prisma.paymentIntent.findMany({
+        where,
+        skip: (page - 1) * limit,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          application: {
+            select: {
+              applicationNumber: true,
+              status: true,
+              candidate: { select: { email: true, fullName: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.paymentIntent.count({ where }),
+    ]);
+
+    return {
+      count: items.length,
+      totalCount,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      items,
     };
   }
 }

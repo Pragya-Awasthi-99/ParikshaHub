@@ -56,7 +56,7 @@ export function LandingPage() {
   );
 
   return (
-    <PortalLayout>
+    <PortalLayout title="Recruitment Examination Overview">
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">ParikshaHub Recruitment Examination Portal</h1>

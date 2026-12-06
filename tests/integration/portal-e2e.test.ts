@@ -171,22 +171,40 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       const candACookie = extractCookieValue(regA.headers)!;
       const candAId = regA.body.candidate.id;
 
-      const regB = await webJson<{ candidate: { id: string } }>('/api/v1/auth/register', {
+      const regB = await webJson<{ candidate: { id: string; isPwd: boolean } }>('/api/v1/auth/register', {
         method: 'POST',
         body: JSON.stringify({
           email: `cand.b.${tag.toLowerCase()}@parikshahub.test`,
           phone: `99200${Math.floor(10000 + Math.random() * 89999)}`,
           fullName: `Candidate B ${tag}`,
           dob: '1998-08-22',
-          category: 'SC',
+          category: 'OBC',
+          isPwd: true,
           requiresGroundFloor: true,
-          requiresScribe: false,
+          requiresScribe: true,
           password: 'Candidate@2026',
         }),
       });
       expect(regB.status).toBe(201);
+      expect(regB.body.candidate.isPwd).toBe(true);
       const candBCookie = extractCookieValue(regB.headers)!;
       const candBId = regB.body.candidate.id;
+
+      // Accommodation eligibility check: scribe without PwD is rejected with 400
+      const invalidScribe = await webJson('/api/v1/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: `cand.invalid.${tag.toLowerCase()}@parikshahub.test`,
+          phone: `99299${Math.floor(10000 + Math.random() * 89999)}`,
+          fullName: `Invalid Scribe ${tag}`,
+          dob: '1999-02-10',
+          category: 'GENERAL',
+          isPwd: false,
+          requiresScribe: true,
+          password: 'Candidate@2026',
+        }),
+      });
+      expect(invalidScribe.status).toBe(400);
 
       const regC = await webJson<{ candidate: { id: string } }>('/api/v1/auth/register', {
         method: 'POST',
@@ -213,9 +231,15 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       });
       expect(crossPhoto.status).toBe(403);
 
-      // Verify candidate cookie cannot access controller routes
-      const candToCtrl = await webJson('/api/v1/examination/overview', { cookie: candACookie });
+      // Verify candidate cookie cannot access controller routes or payment ledger
+      const [candToCtrl, candToLedger, ctrlLedger] = await Promise.all([
+        webJson('/api/v1/examination/overview', { cookie: candACookie }),
+        webJson('/api/v1/applications/payment-ledger', { cookie: candACookie }),
+        webJson<{ items: unknown[] }>('/api/v1/applications/payment-ledger', { cookie: ctrlCookie }),
+      ]);
       expect(candToCtrl.status).toBe(403);
+      expect(candToLedger.status).toBe(403);
+      expect(ctrlLedger.status).toBe(200);
 
       // 5. Upload photos + submit applications
       for (const [cid, cookie] of [
@@ -334,6 +358,24 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(allocB.body.allocation?.centreShift.shiftCode).toBe('SHIFT_2');
       expect(allocB.body.allocation!.seatNumber).toBeLessThanOrEqual(5);
       expect(allocC.body.allocation?.centreShift.centre.code).toBe(c1);
+
+      // Verify paginated + filtered allocations expose matchedPreference and verified seat capabilities
+      const listS2 = await webJson<{
+        hasMore: boolean;
+        items: Array<{
+          rollNumber: string;
+          matchedPreference: number;
+          allocatedGroundFloor: boolean;
+          allocatedScribe: boolean;
+        }>;
+      }>(`/api/v1/examination/allocations?centreCode=${encodeURIComponent(c2)}&shiftCode=SHIFT_2&status=ACTIVE`, {
+        cookie: ctrlCookie,
+      });
+      expect(listS2.status).toBe(200);
+      expect(listS2.body.hasMore).toBe(false);
+      expect(listS2.body.items[0]?.matchedPreference).toBe(1);
+      expect(listS2.body.items[0]?.allocatedGroundFloor).toBe(true);
+      expect(listS2.body.items[0]?.allocatedScribe).toBe(true);
 
       // 7. Admit Card bulk generation -> PDF download -> Public QR Verification
       const cardJob = await webJson<{ jobId: string }>('/api/v1/examination/admit-cards/generate', {
@@ -577,14 +619,19 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
         }),
       ]);
 
-      for (let i = 0; i < 40; i += 1) {
-        const pubs = await webJson<{ items: Array<{ normalisationVersion: number }> }>(
+      let v2Staged = false;
+      for (let i = 0; i < 80; i += 1) {
+        const pubs = await webJson<{ items: Array<{ normalisationVersion: number; stage: string }> }>(
           `/api/v1/results/publications?scope=${encodeURIComponent(scope)}`,
           { cookie: ctrlCookie },
         );
-        if (pubs.body.items?.some((p) => p.normalisationVersion === 2)) break;
+        if (pubs.body.items?.some((p) => p.normalisationVersion === 2 && p.stage === 'REVISED')) {
+          v2Staged = true;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 250));
       }
+      expect(v2Staged).toBe(true);
 
       // Publish via Controller cookie -> Candidate A fetches published result + diff; Candidate B blocked from A's result
       const pubRes = await webJson<{ status: string }>('/api/v1/results/publications/publish', {

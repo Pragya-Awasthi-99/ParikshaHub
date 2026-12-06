@@ -208,3 +208,100 @@ export function RoleAccessGate({
     </div>
   );
 }
+
+export const STANDARD_DISTRICT_OPTIONS = [
+  'D01',
+  'D02',
+  'D03',
+  'D04',
+  'D05',
+  'D06',
+  'D07',
+  'D08',
+  'D09',
+  'D10',
+] as const;
+
+export function DistrictSelect({
+  label,
+  value,
+  onChange,
+  extraDistricts = [],
+  allowCustom = false,
+}: {
+  label: string;
+  value: string;
+  onChange: (nextDistrict: string) => void;
+  extraDistricts?: string[];
+  allowCustom?: boolean;
+}) {
+  const options = Array.from(
+    new Set([
+      ...STANDARD_DISTRICT_OPTIONS,
+      ...extraDistricts.map((d) => d.trim().toUpperCase()).filter(Boolean),
+    ]),
+  ).sort();
+  const isCustomValue = value && !options.includes(value);
+
+  return (
+    <label className="ph-field">
+      <span className="ph-label">{label}</span>
+      <select
+        className="ph-select"
+        value={isCustomValue ? '__CUSTOM__' : value}
+        onChange={(e) => {
+          if (e.target.value === '__CUSTOM__') {
+            onChange('');
+          } else {
+            onChange(e.target.value);
+          }
+        }}
+      >
+        {options.map((d) => (
+          <option key={d} value={d}>
+            {d}
+          </option>
+        ))}
+        {allowCustom && <option value="__CUSTOM__">+ Custom District Code...</option>}
+      </select>
+      {allowCustom && isCustomValue && (
+        <input
+          className="ph-input"
+          style={{ marginTop: '0.35rem' }}
+          value={value}
+          onChange={(e) => onChange(e.target.value.toUpperCase())}
+          placeholder="Enter district code (e.g. D11)"
+          required
+        />
+      )}
+    </label>
+  );
+}
+
+export function SectionTabs<T extends string>({
+  tabs,
+  activeTab,
+  onChange,
+}: {
+  tabs: Array<{ id: T; label: string; icon?: ReactNode }>;
+  activeTab: T;
+  onChange: (next: T) => void;
+}) {
+  return (
+    <div className="ph-tabs" role="tablist">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === t.id}
+          className={`ph-tab-btn${activeTab === t.id ? ' active' : ''}`}
+          onClick={() => onChange(t.id)}
+        >
+          {t.icon}
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}

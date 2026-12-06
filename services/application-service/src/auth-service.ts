@@ -15,6 +15,7 @@ export interface RegisterAuthInput {
   fullName: string;
   dob: string;
   category: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+  isPwd?: boolean;
   requiresGroundFloor?: boolean;
   requiresScribe?: boolean;
   password: string;
@@ -128,6 +129,14 @@ export class AuthService {
       throw new DomainError(409, 'Candidate with this email is already registered');
     }
 
+    const effectiveIsPwd = Boolean(input.isPwd || input.category === 'PWD');
+    if (input.requiresScribe && !effectiveIsPwd) {
+      throw new DomainError(
+        400,
+        'Scribe accommodation requires Person with Benchmark Disability (PwD) eligibility',
+      );
+    }
+
     const candidate = await this.prisma.candidate.create({
       data: {
         email: normalizedEmail,
@@ -135,6 +144,7 @@ export class AuthService {
         fullName: input.fullName.trim(),
         dob: new Date(input.dob),
         category: input.category,
+        isPwd: effectiveIsPwd,
         requiresGroundFloor: input.requiresGroundFloor ?? false,
         requiresScribe: input.requiresScribe ?? false,
         passwordHash: hashPassword(input.password),

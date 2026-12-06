@@ -170,15 +170,26 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
     app.get(
       '/api/v1/examination/allocations',
       asyncRoute(async (req, res) => {
-        const limit = Number(req.query.limit ?? 100) || 100;
-        const page = Number(req.query.page ?? 1) || 1;
+        const limit = Math.min(Math.max(Number(req.query.limit ?? 100) || 100, 1), 500);
+        const page = Math.max(Number(req.query.page ?? 1) || 1, 1);
         const centreCode = typeof req.query.centreCode === 'string' ? req.query.centreCode : undefined;
+        const shiftCode = typeof req.query.shiftCode === 'string' ? req.query.shiftCode : undefined;
+        const status = typeof req.query.status === 'string' ? req.query.status : undefined;
         const search = typeof req.query.search === 'string' ? req.query.search : undefined;
         const [items, totalCount] = await Promise.all([
-          svc.listAllocations(limit, centreCode, search, page),
-          svc.countAllocations(centreCode, search),
+          svc.listAllocations(limit, centreCode, search, page, shiftCode, status),
+          svc.countAllocations(centreCode, search, shiftCode, status),
         ]);
-        res.json({ count: items.length, totalCount, page, limit, items });
+        const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+        res.json({
+          count: items.length,
+          totalCount,
+          page,
+          limit,
+          totalPages,
+          hasMore: page < totalPages,
+          items,
+        });
       }),
     );
 
@@ -240,9 +251,12 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       asyncRoute(async (req, res) => {
         const allocationRunId =
           typeof req.body?.allocationRunId === 'string' ? req.body.allocationRunId : undefined;
+        const districtCode =
+          typeof req.body?.districtCode === 'string' ? req.body.districtCode : undefined;
         const result = await cards.startBatchGeneration(
           getCorrelationId() ?? 'unknown',
           allocationRunId,
+          districtCode,
         );
         res.status(202).json(result);
       }),

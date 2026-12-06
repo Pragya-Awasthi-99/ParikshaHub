@@ -50,7 +50,7 @@ export function LoginPage() {
   }
 
   return (
-    <PortalLayout>
+    <PortalLayout title="Portal Sign In & Registration">
       <div style={{ maxWidth: 880, margin: '0 auto' }}>
         <div className="ph-page-header">
           <div>

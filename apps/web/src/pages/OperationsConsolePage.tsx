@@ -5,6 +5,7 @@ import { apiJson, formatIst } from '../lib/api';
 import { PortalLayout } from '../components/PortalLayout';
 import {
   AlertBanner,
+  LoadingState,
   RoleAccessGate,
   StatusBadge,
 } from '../components/UiPrimitives';
@@ -26,7 +27,7 @@ const SERVICE_PROBES: Array<{ name: string; path: string }> = [
 ];
 
 export function OperationsConsolePage() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
   const [probes, setProbes] = useState<ServiceProbe[]>(
     SERVICE_PROBES.map((p) => ({ ...p, status: 'loading' })),
   );
@@ -74,12 +75,20 @@ export function OperationsConsolePage() {
     }
   }
 
-  if (user && user.role === 'CANDIDATE') {
+  if (loading) {
     return (
-      <PortalLayout>
+      <PortalLayout title="System Operations & Testing">
+        <LoadingState />
+      </PortalLayout>
+    );
+  }
+
+  if (!user || !['CONTROLLER', 'SCANNING_OPERATOR', 'EVALUATOR'].includes(user.role)) {
+    return (
+      <PortalLayout title="System Operations & Testing">
         <RoleAccessGate
           requiredRoles={['CONTROLLER', 'SCANNING_OPERATOR', 'EVALUATOR']}
-          currentRole={user.role}
+          currentRole={user?.role}
           portalName="System Operations Console"
         />
       </PortalLayout>
@@ -87,7 +96,7 @@ export function OperationsConsolePage() {
   }
 
   return (
-    <PortalLayout>
+    <PortalLayout title="System Operations & Testing">
       <div className="ph-page-header">
         <div>
           <h1 className="ph-h1">System Operations &amp; Testing Console</h1>
