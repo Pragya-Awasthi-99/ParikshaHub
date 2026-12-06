@@ -175,6 +175,9 @@ model AdmitCard {
   applicationId String            @db.Uuid @map("application_id")
   candidateId   String            @db.Uuid @map("candidate_id")
   rollNumber    String            @map("roll_number")
+  centreCode    String?           @map("centre_code")
+  shiftCode     String?           @map("shift_code")
+  seatNumber    Int?              @map("seat_number")
   cardVersion   Int               @default(1) @map("card_version")
   qrToken       String            @unique @map("qr_token")
   status        String

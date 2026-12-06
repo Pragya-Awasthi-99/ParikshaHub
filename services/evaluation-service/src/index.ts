@@ -32,15 +32,24 @@ async function main() {
     region: config.S3_REGION,
     accessKey: config.S3_ACCESS_KEY,
     secretKey: config.S3_SECRET_KEY,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
   });
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 
   await rabbit.connect();
   await ensureS3BucketExists(s3, config.S3_BUCKET_SHEETS);
 
-  const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
+  const outboxRelay = new OutboxRelay(
+    createPrismaOutboxStore(),
+    rabbit,
+    logger,
+    config.OUTBOX_POLL_INTERVAL_MS,
+    200,
+    config.OUTBOX_IDLE_BACKOFF_MAX_MS,
+  );
   outboxRelay.start();
 
+  const rollResolver = new HttpRollResolver(config.EXAMINATION_URL);
   const ingestionService = new SheetIngestionService(
     prisma,
     clock,
@@ -50,7 +59,7 @@ async function main() {
         putS3Object(s3, { bucket: config.S3_BUCKET_SHEETS, key, body, contentType }),
       getSheet: (key) => getS3ObjectBuffer(s3, { bucket: config.S3_BUCKET_SHEETS, key }),
     },
-    new HttpRollResolver(config.EXAMINATION_URL),
+    rollResolver,
     config.S3_BUCKET_SHEETS,
   );
 
@@ -66,6 +75,7 @@ async function main() {
   const app = buildEvaluationApp({
     logger,
     clock,
+    rollResolver,
     ingestionService,
     scoringService,
     objectionService,

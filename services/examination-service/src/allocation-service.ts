@@ -94,7 +94,7 @@ export class ExaminationAllocationService {
   }
 
   async listCentres() {
-    return this.prisma.examCentre.findMany({
+    const centres = await this.prisma.examCentre.findMany({
       orderBy: { code: 'asc' },
       include: {
         shifts: {
@@ -102,6 +102,10 @@ export class ExaminationAllocationService {
         },
       },
     });
+    return centres.map((c) => ({
+      ...c,
+      status: c.active ? ('ACTIVE' as const) : ('CANCELLED' as const),
+    }));
   }
 
   async getCapacitySummary(districtCodes?: string[]) {
@@ -714,14 +718,29 @@ export class ExaminationAllocationService {
     return run;
   }
 
-  private buildAllocationWhere(
+  private async buildAllocationWhere(
     centreCode?: string,
     search?: string,
     shiftCode?: string,
     status?: string,
-  ): Prisma.SeatAllocationWhereInput {
+  ): Promise<Prisma.SeatAllocationWhereInput> {
     const cleanSearch = search?.trim();
     const numericSeat = cleanSearch && /^\d+$/.test(cleanSearch) ? Number(cleanSearch) : null;
+    let matchingAppIds: string[] = [];
+    if (cleanSearch) {
+      const matchedApplicants = await this.prisma.eligibleApplicant.findMany({
+        where: {
+          OR: [
+            { applicationNumber: { contains: cleanSearch, mode: 'insensitive' } },
+            { fullName: { contains: cleanSearch, mode: 'insensitive' } },
+          ],
+        },
+        select: { applicationId: true },
+        take: 1000,
+      });
+      matchingAppIds = matchedApplicants.map((a) => a.applicationId);
+    }
+
     return {
       ...(status ? { status } : {}),
       ...(centreCode || shiftCode
@@ -737,6 +756,7 @@ export class ExaminationAllocationService {
             OR: [
               { rollNumber: { contains: cleanSearch, mode: 'insensitive' } },
               { centreShift: { centre: { code: { contains: cleanSearch, mode: 'insensitive' } } } },
+              ...(matchingAppIds.length > 0 ? [{ applicationId: { in: matchingAppIds } }] : []),
               ...(numericSeat !== null ? [{ seatNumber: numericSeat }] : []),
             ],
           }
@@ -754,8 +774,9 @@ export class ExaminationAllocationService {
   ) {
     const take = Math.min(Math.max(limit, 1), 500);
     const skip = (Math.max(page, 1) - 1) * take;
+    const where = await this.buildAllocationWhere(centreCode, search, shiftCode, status);
     const rows = await this.prisma.seatAllocation.findMany({
-      where: this.buildAllocationWhere(centreCode, search, shiftCode, status),
+      where,
       skip,
       take,
       orderBy: { rollNumber: 'asc' },
@@ -766,23 +787,42 @@ export class ExaminationAllocationService {
       },
     });
     const appIds = rows.map((r) => r.applicationId);
-    const applicants =
+    const [applicants, admitCards] =
       appIds.length > 0
-        ? await this.prisma.eligibleApplicant.findMany({
-            where: { applicationId: { in: appIds } },
-            select: {
-              applicationId: true,
-              applicationNumber: true,
-              fullName: true,
-              requiresGroundFloor: true,
-              requiresScribe: true,
-            },
-          })
-        : [];
+        ? await Promise.all([
+            this.prisma.eligibleApplicant.findMany({
+              where: { applicationId: { in: appIds } },
+              select: {
+                applicationId: true,
+                applicationNumber: true,
+                fullName: true,
+                requiresGroundFloor: true,
+                requiresScribe: true,
+              },
+            }),
+            this.prisma.admitCard.findMany({
+              where: { applicationId: { in: appIds } },
+              orderBy: { cardVersion: 'desc' },
+              select: {
+                applicationId: true,
+                status: true,
+                cardVersion: true,
+                qrToken: true,
+              },
+            }),
+          ])
+        : [[], []];
     const applicantMap = new Map(applicants.map((a) => [a.applicationId, a]));
+    const latestCardMap = new Map<string, (typeof admitCards)[number]>();
+    for (const c of admitCards) {
+      if (!latestCardMap.has(c.applicationId)) {
+        latestCardMap.set(c.applicationId, c);
+      }
+    }
 
     return rows.map((r) => {
       const app = applicantMap.get(r.applicationId);
+      const card = latestCardMap.get(r.applicationId);
       const reqGf = app?.requiresGroundFloor ?? false;
       const reqScribe = app?.requiresScribe ?? false;
       const allocatedGroundFloor = reqGf && r.centreShift.groundFloorSeats > 0;
@@ -791,6 +831,9 @@ export class ExaminationAllocationService {
         ...r,
         applicationNumber: app?.applicationNumber ?? null,
         fullName: app?.fullName ?? null,
+        admitCardStatus: card?.status ?? 'NOT_GENERATED',
+        admitCardVersion: card?.cardVersion ?? null,
+        admitCardQrToken: card?.qrToken ?? null,
         requiresGroundFloor: reqGf,
         requiresScribe: reqScribe,
         allocatedGroundFloor,
@@ -800,28 +843,34 @@ export class ExaminationAllocationService {
   }
 
   async countAllocations(centreCode?: string, search?: string, shiftCode?: string, status?: string) {
-    return this.prisma.seatAllocation.count({
-      where: this.buildAllocationWhere(centreCode, search, shiftCode, status),
-    });
+    const where = await this.buildAllocationWhere(centreCode, search, shiftCode, status);
+    return this.prisma.seatAllocation.count({ where });
   }
 
   async getOverviewStats() {
     const [
-      centres,
+      activeCentres,
+      cancelledCentres,
       shifts,
       eligibleTotal,
       portalEligibleCount,
+      portalAllocatedCount,
+      portalUnallocatedCount,
       eligiblePending,
       allocatedCount,
       unallocatedCount,
+      activeAllocationsCount,
       latestRun,
-      admitIssued,
-      admitPending,
+      admitIssuedActiveRows,
+      admitQueuedPending,
+      admitAwaitingQueueRows,
       admitFailedOrWithdrawn,
       latestBatch,
     ] = await Promise.all([
-      this.prisma.examCentre.count(),
+      this.prisma.examCentre.count({ where: { active: true } }),
+      this.prisma.examCentre.count({ where: { active: false } }),
       this.prisma.centreShift.findMany({
+        where: { centre: { active: true } },
         select: {
           totalSeats: true,
           groundFloorSeats: true,
@@ -833,15 +882,41 @@ export class ExaminationAllocationService {
       this.prisma.eligibleApplicant.count({
         where: { applicationNumber: { startsWith: 'PH2026-' } },
       }),
+      this.prisma.eligibleApplicant.count({
+        where: { applicationNumber: { startsWith: 'PH2026-' }, eligibilityStatus: 'ALLOCATED' },
+      }),
+      this.prisma.eligibleApplicant.count({
+        where: { applicationNumber: { startsWith: 'PH2026-' }, eligibilityStatus: 'UNALLOCATED' },
+      }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ELIGIBLE' } }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ALLOCATED' } }),
       this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'UNALLOCATED' } }),
+      this.prisma.seatAllocation.count({ where: { status: 'ACTIVE' } }),
       this.prisma.allocationRun.findFirst({ orderBy: { createdAt: 'desc' } }),
-      this.prisma.admitCard.count({ where: { status: 'ISSUED' } }),
+      this.prisma.$queryRaw<Array<{ cnt: bigint }>>`
+        SELECT COUNT(*)::bigint AS cnt
+        FROM admit_cards ac
+        JOIN seat_allocations sa ON sa.application_id = ac.application_id
+        WHERE ac.status = 'ISSUED' AND sa.status = 'ACTIVE'
+      `,
       this.prisma.admitCard.count({ where: { status: 'PENDING' } }),
+      this.prisma.$queryRaw<Array<{ cnt: bigint }>>`
+        SELECT COUNT(*)::bigint AS cnt
+        FROM seat_allocations sa
+        WHERE sa.status = 'ACTIVE'
+          AND NOT EXISTS (
+            SELECT 1 FROM admit_cards ac
+            WHERE ac.application_id = sa.application_id
+              AND ac.status IN ('ISSUED', 'PENDING')
+          )
+      `,
       this.prisma.admitCard.count({ where: { status: { in: ['FAILED', 'WITHDRAWN'] } } }),
       this.prisma.admitCardBatchRun.findFirst({ orderBy: { createdAt: 'desc' } }),
     ]);
+
+    const admitCardsIssued = Number(admitIssuedActiveRows[0]?.cnt ?? 0n);
+    const admitCardsAwaitingQueue = Number(admitAwaitingQueueRows[0]?.cnt ?? 0n);
+    const admitCardsPending = admitQueuedPending + admitCardsAwaitingQueue;
 
     const capacity = shifts.reduce(
       (acc, s) => ({
@@ -854,7 +929,10 @@ export class ExaminationAllocationService {
     );
 
     return {
-      totalCentres: centres,
+      totalCentres: activeCentres,
+      activeCentres,
+      cancelledCentres,
+      configuredCentresTotal: activeCentres + cancelledCentres,
       totalShifts: shifts.length,
       totalSeatCapacity: capacity.totalSeats,
       availableSeatCapacity: Math.max(capacity.totalSeats - capacity.occupiedSeats, 0),
@@ -862,12 +940,17 @@ export class ExaminationAllocationService {
       scribeCapacity: capacity.scribeSeats,
       eligibleTotal,
       portalEligibleCount,
+      portalAllocatedCount,
+      portalUnallocatedCount,
       testSeededEligibleCount: Math.max(eligibleTotal - portalEligibleCount, 0),
       eligiblePending,
-      allocatedCount,
+      allocatedCount: activeAllocationsCount,
+      eligibleAllocatedCount: allocatedCount,
       unallocatedCount,
-      admitCardsIssued: admitIssued,
-      admitCardsPending: admitPending,
+      admitCardsIssued,
+      admitCardsQueuedPending: admitQueuedPending,
+      admitCardsAwaitingQueue,
+      admitCardsPending,
       admitCardsFailed: admitFailedOrWithdrawn,
       latestAllocationRun: latestRun,
       latestAdmitCardBatch: latestBatch,
@@ -1182,6 +1265,9 @@ export class ExaminationAllocationService {
             applicationId: a.applicationId,
             candidateId: a.candidateId,
             rollNumber: realRoll,
+            centreCode: meta.centre.code,
+            shiftCode: meta.shiftCode,
+            seatNumber: realSeatNum,
             cardVersion: newCardVersion,
             qrToken: randomUUID(),
             status: 'PENDING',

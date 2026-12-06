@@ -934,20 +934,47 @@ export class ApplicationPaymentService {
     return intent;
   }
 
+  private readonly nonSyntheticCandidateWhere: Prisma.CandidateWhereInput = {
+    NOT: [
+      { email: { endsWith: '@example.test' } },
+      { email: { startsWith: 'cand.' } },
+      { email: { startsWith: 'int-s' } },
+      { email: { startsWith: 'waiver-' } },
+      { email: { startsWith: 'scen' } },
+      { email: { startsWith: 's1-' } },
+      { email: { startsWith: 's2-' } },
+      { email: { startsWith: 's3-' } },
+      { email: { startsWith: 's4-' } },
+      { email: { startsWith: 's5-' } },
+      { email: { startsWith: 's7-' } },
+    ],
+  };
+
   async getDashboardSummary() {
+    const portalAppWhere: Prisma.ApplicationWhereInput = {
+      candidate: this.nonSyntheticCandidateWhere,
+    };
     const [
       totalCandidates,
+      portalCandidates,
       totalApplications,
+      portalApplications,
       confirmedApplications,
+      portalConfirmedApplications,
       paymentPendingApplications,
+      portalPaymentPendingApplications,
       waiverApplications,
       pendingGatewayIntents,
       failedGatewayIntents,
     ] = await Promise.all([
       this.prisma.candidate.count(),
+      this.prisma.candidate.count({ where: this.nonSyntheticCandidateWhere }),
       this.prisma.application.count(),
+      this.prisma.application.count({ where: portalAppWhere }),
       this.prisma.application.count({ where: { status: 'CONFIRMED' } }),
+      this.prisma.application.count({ where: { status: 'CONFIRMED', ...portalAppWhere } }),
       this.prisma.application.count({ where: { status: 'PAYMENT_PENDING' } }),
+      this.prisma.application.count({ where: { status: 'PAYMENT_PENDING', ...portalAppWhere } }),
       this.prisma.application.count({ where: { feeWaiverEligible: true } }),
       this.prisma.paymentIntent.count({ where: { status: 'PENDING_GATEWAY' } }),
       this.prisma.paymentIntent.count({ where: { status: 'FAILED' } }),
@@ -955,9 +982,20 @@ export class ApplicationPaymentService {
 
     return {
       totalCandidates,
+      portalCandidates,
+      syntheticCandidates: Math.max(totalCandidates - portalCandidates, 0),
       totalApplications,
+      portalApplications,
+      syntheticApplications: Math.max(totalApplications - portalApplications, 0),
       confirmedApplications,
+      portalConfirmedApplications,
+      syntheticConfirmedApplications: Math.max(confirmedApplications - portalConfirmedApplications, 0),
       paymentPendingApplications,
+      portalPaymentPendingApplications,
+      syntheticPaymentPendingApplications: Math.max(
+        paymentPendingApplications - portalPaymentPendingApplications,
+        0,
+      ),
       waiverApplications,
       pendingGatewayIntents,
       failedGatewayIntents,

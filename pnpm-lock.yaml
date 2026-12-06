@@ -198,6 +198,46 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.7)
 
+  apps/cloud-runtime:
+    dependencies:
+      '@parikshahub/application-service':
+        specifier: workspace:*
+        version: link:../../services/application-service
+      '@parikshahub/evaluation-service':
+        specifier: workspace:*
+        version: link:../../services/evaluation-service
+      '@parikshahub/examination-service':
+        specifier: workspace:*
+        version: link:../../services/examination-service
+      '@parikshahub/notification-service':
+        specifier: workspace:*
+        version: link:../../services/notification-service
+      '@parikshahub/result-service':
+        specifier: workspace:*
+        version: link:../../services/result-service
+      '@parikshahub/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@parikshahub/simulators':
+        specifier: workspace:*
+        version: link:../../services/simulators
+      express:
+        specifier: ^4.21.2
+        version: 4.22.3
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
+      '@types/express':
+        specifier: ^4.17.21
+        version: 4.17.25
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.7
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+
   apps/web:
     dependencies:
       lucide-react:

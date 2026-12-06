@@ -116,6 +116,17 @@ Seeded idempotently on `application-service` startup when `SEED_DEMO_ACCOUNTS=tr
 
 Note: QR verification URLs default to `PUBLIC_VERIFY_BASE_URL/verify/:qrToken`. Internal clock/fault controls (`/internal/clock/*`, `/internal/faults/*`) require `ENABLE_TEST_CONTROLS=true` and `X-Test-Control-Token`, and are never embedded into the frontend bundle.
 
+## Alternative Non-Docker Cloud Profile (Render + Neon + CloudAMQP + Upstash + Supabase)
+
+For free-tier non-Docker hosting without disrupting the 14-container Docker Compose stack, `apps/cloud-runtime` runs all six Express service modules, in-process RabbitMQ workers, and the built React SPA inside a single `node --max-old-space-size=384` process (`108.6 MB` listen / `118.2 MB` ready / `125.7 MB` post-request measured RSS) while preserving 5 isolated PostgreSQL databases (`connection_limit=2`). See [docs/deployment-cloud.md](docs/deployment-cloud.md), [.env.cloud.example](.env.cloud.example), and [render.yaml](render.yaml).
+
+```bash
+pnpm install --frozen-lockfile && pnpm run build:cloud
+pnpm run migrate:cloud
+pnpm run seed:cloud   # optional: demo portal accounts + starter centre D01-CLOUD-01
+pnpm run start:cloud
+```
+
 ## Documentation Index
 
 - [Solution Document](docs/solution.md) — derived requirements, resolved conflicts, architecture diagram, scenarios status, limitations, and AI usage
@@ -123,3 +134,4 @@ Note: QR verification URLs default to `PUBLIC_VERIFY_BASE_URL/verify/:qrToken`. 
 - [Interface Specification (OpenAPI)](docs/openapi.yaml) — public and department HTTP APIs
 - [Event & Queue Catalogue](docs/events.md) — domain events, schemas, routing, retries, and DLQ behavior
 - [Operations Document](docs/operations.md) — deployment, admit-card/result-day scaling, bottlenecks, correctness guarantees, and rough monthly cost
+- [Cloud Deployment Guide](docs/deployment-cloud.md) — non-Docker free-tier runtime (`apps/cloud-runtime`), empirical RSS measurements, and managed-provider setup

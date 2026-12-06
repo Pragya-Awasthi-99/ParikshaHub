@@ -31,6 +31,7 @@ async function main() {
     region: config.S3_REGION,
     accessKey: config.S3_ACCESS_KEY,
     secretKey: config.S3_SECRET_KEY,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
   });
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 

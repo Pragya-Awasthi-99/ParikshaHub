@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CheckCircle2, QrCode, ShieldAlert, XCircle } from 'lucide-react';
-import { apiJson, formatIst } from '../lib/api';
+import { formatIst, isAbortError } from '../lib/api';
+import { notifyTrackedRequestStart, useDelayedPending } from '../components/LoadingContext';
+import { DelayedLoadingPanel, LoadingButton } from '../components/LoadingPrimitives';
 import { PublicLayout } from '../components/PublicLayout';
-import { AlertBanner, LoadingState, StatusBadge } from '../components/UiPrimitives';
+import { AlertBanner, StatusBadge } from '../components/UiPrimitives';
 
 interface QrVerificationResponse {
   valid: boolean;
@@ -21,32 +23,41 @@ export function PublicQrVerifyPage() {
   const [tokenInput, setTokenInput] = useState(qrToken ?? '');
   const [result, setResult] = useState<QrVerificationResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const showLoading = useDelayedPending(loading);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setTokenInput(qrToken ?? '');
     if (!qrToken) {
       setResult(null);
+      setLoading(false);
       return;
     }
+    const controller = new AbortController();
     let active = true;
     setLoading(true);
     setError('');
-    fetch(`/api/v1/examination/admit-cards/verify/${encodeURIComponent(qrToken)}`)
+    const done = notifyTrackedRequestStart();
+    fetch(`/api/v1/examination/admit-cards/verify/${encodeURIComponent(qrToken)}`, {
+      signal: controller.signal,
+    })
       .then(async (res) => {
         const data = (await res.json()) as QrVerificationResponse;
         if (!active) return;
         setResult(data);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : 'Verification request failed');
       })
       .finally(() => {
+        done();
         if (active) setLoading(false);
       });
     return () => {
       active = false;
+      controller.abort();
+      done();
     };
   }, [qrToken]);
 
@@ -90,17 +101,22 @@ export function PublicQrVerifyPage() {
                 onChange={(e) => setTokenInput(e.target.value)}
                 placeholder="Paste QR UUID token (e.g. from admit card PDF)"
               />
-              <button type="submit" className="ph-btn ph-btn-primary">
+              <LoadingButton
+                type="submit"
+                className="ph-btn ph-btn-primary"
+                busy={loading}
+                pendingLabel="Verifying..."
+              >
                 <QrCode size={15} /> Verify Token
-              </button>
+              </LoadingButton>
             </div>
           </label>
         </form>
 
-        {loading && <LoadingState label="Verifying admit card token..." />}
+        <DelayedLoadingPanel loading={loading} label="Verifying admit card token..." />
         {error && <AlertBanner tone="error">{error}</AlertBanner>}
 
-        {result && !loading && (
+        {result && !showLoading && (
           <section className="ph-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -160,9 +176,6 @@ export function PublicQrVerifyPage() {
             </p>
           </section>
         )}
-
-        {/* Unused import guard */}
-        {void apiJson}
       </div>
     </PublicLayout>
   );

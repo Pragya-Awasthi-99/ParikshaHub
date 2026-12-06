@@ -13,7 +13,7 @@ import {
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
-import { EvalDomainError, SheetIngestionService } from './ingestion-service';
+import { EvalDomainError, type RollResolver, SheetIngestionService } from './ingestion-service';
 import type { ObjectionService } from './objection-service';
 import type { ScoringAndNormalisationService } from './scoring-service';
 
@@ -24,6 +24,7 @@ export interface EvaluationAppDeps {
   testControls: TestControlConfig;
   jwtSecret?: string;
   internalServiceToken?: string;
+  rollResolver?: RollResolver;
   ingestionService?: SheetIngestionService;
   scoringService?: ScoringAndNormalisationService;
   objectionService?: ObjectionService;
@@ -380,6 +381,47 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
     );
 
     app.get(
+      '/api/v1/evaluation/candidate/provisional-key',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER', 'EVALUATOR'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+        const candidateId =
+          claims?.role === 'CANDIDATE'
+            ? claims.candidateId
+            : typeof req.query.candidateId === 'string'
+              ? req.query.candidateId
+              : claims?.candidateId;
+        if (!candidateId) {
+          res.status(400).json({ error: 'candidateId is required' });
+          return;
+        }
+        const rollNumber =
+          typeof req.query.rollNumber === 'string' && req.query.rollNumber.trim().length > 0
+            ? req.query.rollNumber.trim().toUpperCase()
+            : undefined;
+        let resolvedShiftCode: string | null = null;
+        if (rollNumber && deps.rollResolver) {
+          const resolvedMap = await deps.rollResolver.resolveRolls([rollNumber]);
+          const resolved = resolvedMap.get(rollNumber);
+          if (claims?.role === 'CANDIDATE') {
+            if (!resolved || resolved.candidateId !== candidateId || resolved.status !== 'ACTIVE') {
+              res.status(403).json({ error: 'Forbidden: roll number does not match an active allocation for your account' });
+              return;
+            }
+          }
+          resolvedShiftCode = resolved?.shiftCode ?? null;
+        }
+        const view = await scoring.getCandidateProvisionalKeyView({
+          candidateId,
+          rollNumber,
+          resolvedShiftCode,
+        });
+        res.json(view);
+      }),
+    );
+
+    app.get(
       '/api/v1/evaluation/scoring-jobs/:jobId',
       evalAuth,
       asyncRoute(async (req, res) => {
@@ -494,10 +536,61 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
           res.status(400).json({ error: 'candidateId is required' });
           return;
         }
-        const result = await objections.submitObjection({
-          ...parsed.data,
-          candidateId,
-        });
+
+        const submitPayload = { ...parsed.data, candidateId };
+        if (claims?.role === 'CANDIDATE') {
+          const cleanRoll = parsed.data.rollNumber.trim().toUpperCase();
+          let resolvedShiftCode: string | null = null;
+          if (deps.rollResolver) {
+            const resolvedMap = await deps.rollResolver.resolveRolls([cleanRoll]);
+            const resolved = resolvedMap.get(cleanRoll);
+            if (!resolved || resolved.candidateId !== candidateId || resolved.status !== 'ACTIVE') {
+              res.status(403).json({
+                error: 'Forbidden: rollNumber is not an active allocation belonging to your account',
+              });
+              return;
+            }
+            resolvedShiftCode = resolved.shiftCode;
+          }
+          if (deps.scoringService) {
+            const view = await deps.scoringService.getCandidateProvisionalKeyView({
+              candidateId,
+              rollNumber: cleanRoll,
+              resolvedShiftCode,
+            });
+            if (!view.provisionalKeyAvailable || !view.examScope || !view.shiftCode) {
+              res.status(409).json({ error: view.reason });
+              return;
+            }
+            if (!view.objectionEligible) {
+              res.status(409).json({ error: view.reason });
+              return;
+            }
+            if (
+              parsed.data.scope &&
+              parsed.data.scope.trim().toUpperCase() !== view.examScope
+            ) {
+              res.status(403).json({
+                error: `Objection scope must match your authoritative examination scope (${view.examScope})`,
+              });
+              return;
+            }
+            if (
+              parsed.data.shiftCode &&
+              parsed.data.shiftCode.trim().toUpperCase() !== view.shiftCode
+            ) {
+              res.status(403).json({
+                error: `Objection shift must match your authoritative shift (${view.shiftCode})`,
+              });
+              return;
+            }
+            submitPayload.scope = view.examScope;
+            submitPayload.shiftCode = view.shiftCode;
+            submitPayload.answerKeyId = view.answerKeyId;
+          }
+        }
+
+        const result = await objections.submitObjection(submitPayload);
         res.status(result.deduplicated ? 200 : 201).json(result);
       }),
     );

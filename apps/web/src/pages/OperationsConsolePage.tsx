@@ -3,6 +3,7 @@ import { Activity, Clock, RefreshCw, Server, Terminal } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { apiJson } from '../lib/api';
+import { InlineRefreshBadge, LoadingButton } from '../components/LoadingPrimitives';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
@@ -37,6 +38,8 @@ export function OperationsConsolePage() {
   const [probes, setProbes] = useState<ServiceProbe[]>(
     SERVICE_PROBES.map((p) => ({ ...p, status: 'loading' })),
   );
+  const [probing, setProbing] = useState(false);
+  const [inspectBusy, setInspectBusy] = useState(false);
   const [testControlToken, setTestControlToken] = useState('');
   const [simInfoJson, setSimInfoJson] = useState('');
   const [opsMsg, setOpsMsg] = useState('');
@@ -45,28 +48,33 @@ export function OperationsConsolePage() {
   const runHealthProbes = useCallback(
     async (notify = false) => {
       if (user?.role !== 'CONTROLLER') return;
-      const results = await Promise.all(
-        SERVICE_PROBES.map(async (p) => {
-          try {
-            const data = await apiJson<{ status?: string }>(p.path);
-            return { ...p, status: 'up' as const, detail: data.status ?? 'ok' };
-          } catch (err) {
-            return {
-              ...p,
-              status: 'down' as const,
-              detail: err instanceof Error ? err.message : 'unreachable',
-            };
+      setProbing(true);
+      try {
+        const results = await Promise.all(
+          SERVICE_PROBES.map(async (p) => {
+            try {
+              const data = await apiJson<{ status?: string }>(p.path);
+              return { ...p, status: 'up' as const, detail: data.status ?? 'ok' };
+            } catch (err) {
+              return {
+                ...p,
+                status: 'down' as const,
+                detail: err instanceof Error ? err.message : 'unreachable',
+              };
+            }
+          }),
+        );
+        setProbes(results);
+        if (notify) {
+          const downCount = results.filter((r) => r.status === 'down').length;
+          if (downCount === 0) {
+            toast.showSuccess('All 6 platform services are responding normally.');
+          } else {
+            toast.showWarning(`${downCount} service probe(s) returned errors.`);
           }
-        }),
-      );
-      setProbes(results);
-      if (notify) {
-        const downCount = results.filter((r) => r.status === 'down').length;
-        if (downCount === 0) {
-          toast.showSuccess('All 6 platform services are responding normally.');
-        } else {
-          toast.showWarning(`${downCount} service probe(s) returned errors.`);
         }
+      } finally {
+        setProbing(false);
       }
     },
     [user?.role, toast],
@@ -79,6 +87,7 @@ export function OperationsConsolePage() {
   async function handleInspectSimulators() {
     setError('');
     setOpsMsg('');
+    setInspectBusy(true);
     try {
       const simInfo = await apiJson<Record<string, unknown>>('/simulators/info');
       setSimInfoJson(JSON.stringify(simInfo, null, 2));
@@ -90,14 +99,25 @@ export function OperationsConsolePage() {
       toast.showSuccess('Simulator capabilities refreshed.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not query simulator info');
+    } finally {
+      setInspectBusy(false);
     }
   }
 
   const healthyCount = probes.filter((p) => p.status === 'up').length;
   const headerActions = (
-    <button type="button" className="ph-btn ph-btn-sm" onClick={() => void runHealthProbes(true)}>
-      <RefreshCw size={14} /> Re-probe Services
-    </button>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+      <InlineRefreshBadge active={probing} label="Probing..." />
+      <LoadingButton
+        type="button"
+        className="ph-btn ph-btn-sm"
+        busy={probing}
+        pendingLabel="Probing..."
+        onClick={() => void runHealthProbes(true)}
+      >
+        <RefreshCw size={14} /> Re-probe Services
+      </LoadingButton>
+    </div>
   );
 
   return (
@@ -212,9 +232,15 @@ export function OperationsConsolePage() {
                   placeholder="Enter local test-control token"
                 />
               </label>
-              <button type="button" className="ph-btn" onClick={() => void handleInspectSimulators()}>
+              <LoadingButton
+                type="button"
+                className="ph-btn"
+                busy={inspectBusy}
+                pendingLabel="Checking..."
+                onClick={() => void handleInspectSimulators()}
+              >
                 Inspect Simulators
-              </button>
+              </LoadingButton>
             </div>
 
             {simInfoJson && (

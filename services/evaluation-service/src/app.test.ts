@@ -338,4 +338,114 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
     expect(staffSheet.status).toBe(200);
     expect(staffSheet.body.omrResponses).toEqual(['A', 'B']);
   });
+
+  it('derives authoritative exam scope for candidates, enforces ownership on objections (B08), and exposes only provisional key (B09)', async () => {
+    const logger = createLogger('evaluation-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const candId = '22222222-2222-4222-8222-222222222222';
+    const otherCandId = '33333333-3333-4333-8333-333333333333';
+    const roll = 'PH26-D01-C1-S1-0001';
+
+    const mockRollResolver = {
+      resolveRolls: vi.fn(async (rolls: string[]) => {
+        const m = new Map();
+        if (rolls.includes(roll)) {
+          m.set(roll, {
+            rollNumber: roll,
+            applicationId: '44444444-4444-4444-8444-444444444444',
+            candidateId: candId,
+            centreCode: 'D01-C1',
+            shiftCode: 'SHIFT_1',
+            status: 'ACTIVE',
+          });
+        }
+        return m;
+      }),
+    };
+
+    const submitObjectionSpy = vi.fn().mockResolvedValue({
+      objection: { id: 'obj-1', scope: 'UAT-EXAM-01', shiftCode: 'SHIFT_1', questionNo: 1 },
+      deduplicated: false,
+    });
+
+    const app = buildEvaluationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      rollResolver: mockRollResolver,
+      scoringService: {
+        getCandidateProvisionalKeyView: vi.fn().mockResolvedValue({
+          provisionalKeyAvailable: true,
+          objectionEligible: true,
+          reason: 'Provisional answer key open.',
+          rollNumber: roll,
+          examScope: 'UAT-EXAM-01',
+          shiftCode: 'SHIFT_1',
+          answerKeyId: '55555555-5555-4555-8555-555555555555',
+          keyVersion: 1,
+          publishedAt: '2026-12-06T10:00:00.000Z',
+          questions: [{ questionNo: 1, correctOptions: ['A'], isDropped: false }],
+        }),
+      } as never,
+      objectionService: {
+        submitObjection: submitObjectionSpy,
+      } as never,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+    });
+
+    const ownerToken = signAuthToken(
+      { sub: 'u1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'Owner', candidateId: candId },
+      jwtSecret,
+    );
+    const otherToken = signAuthToken(
+      { sub: 'u2', email: 'other@t.test', role: 'CANDIDATE', fullName: 'Other', candidateId: otherCandId },
+      jwtSecret,
+    );
+
+    const otherProv = await request(app)
+      .get(`/api/v1/evaluation/candidate/provisional-key?rollNumber=${roll}`)
+      .set('authorization', `Bearer ${otherToken}`);
+    expect(otherProv.status).toBe(403);
+
+    const okProv = await request(app)
+      .get(`/api/v1/evaluation/candidate/provisional-key?rollNumber=${roll}`)
+      .set('authorization', `Bearer ${ownerToken}`);
+    expect(okProv.status).toBe(200);
+    expect(okProv.body.examScope).toBe('UAT-EXAM-01');
+    expect(okProv.body.keyVersion).toBe(1);
+    expect(okProv.body.questions).toHaveLength(1);
+
+    // Reject manual scope tampering
+    const forgedScope = await request(app)
+      .post('/api/v1/evaluation/objections')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({
+        scope: 'GLOBAL',
+        rollNumber: roll,
+        questionNo: 1,
+        proposedAnswer: 'B',
+        rationale: 'Trying to override derived scope',
+      });
+    expect(forgedScope.status).toBe(403);
+
+    // Automatically derive scope when omitted
+    const derivedOk = await request(app)
+      .post('/api/v1/evaluation/objections')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({
+        rollNumber: roll,
+        questionNo: 1,
+        proposedAnswer: 'B',
+        rationale: 'Standard textbook derivation for Q1',
+      });
+    expect(derivedOk.status).toBe(201);
+    expect(submitObjectionSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'UAT-EXAM-01',
+        shiftCode: 'SHIFT_1',
+        answerKeyId: '55555555-5555-4555-8555-555555555555',
+      }),
+    );
+  });
 });

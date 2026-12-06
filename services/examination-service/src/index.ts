@@ -30,6 +30,7 @@ async function main() {
     region: config.S3_REGION,
     accessKey: config.S3_ACCESS_KEY,
     secretKey: config.S3_SECRET_KEY,
+    forcePathStyle: config.S3_FORCE_PATH_STYLE,
   });
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 
@@ -37,7 +38,14 @@ async function main() {
   await ensureS3BucketExists(s3, config.S3_BUCKET_ADMIT_CARDS);
   await ensureS3BucketExists(s3, config.S3_BUCKET_PHOTOS);
 
-  const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
+  const outboxRelay = new OutboxRelay(
+    createPrismaOutboxStore(),
+    rabbit,
+    logger,
+    config.OUTBOX_POLL_INTERVAL_MS,
+    200,
+    config.OUTBOX_IDLE_BACKOFF_MAX_MS,
+  );
   outboxRelay.start();
 
   const allocationService = new ExaminationAllocationService(prisma, clock, logger);

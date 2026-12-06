@@ -4,7 +4,8 @@ import { ShieldCheck, UserPlus } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { PublicLayout } from '../components/PublicLayout';
-import { AlertBanner, LoadingState } from '../components/UiPrimitives';
+import { DelayedLoadingPanel, LoadingButton } from '../components/LoadingPrimitives';
+import { AlertBanner } from '../components/UiPrimitives';
 import { defaultHomeForRole } from '../lib/roles';
 
 export function RegisterPage() {
@@ -24,7 +25,7 @@ export function RegisterPage() {
   if (loading) {
     return (
       <PublicLayout title="Candidate Registration">
-        <LoadingState label="Checking active session..." />
+        <DelayedLoadingPanel loading={true} label="Checking active session..." />
       </PublicLayout>
     );
   }
@@ -184,9 +185,14 @@ export function RegisterPage() {
             <span style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
               Already have an account? <Link to="/login">Sign In</Link>
             </span>
-            <button type="submit" className="ph-btn ph-btn-primary" disabled={busy}>
-              <UserPlus size={15} /> {busy ? 'Creating Account...' : 'Register Account'}
-            </button>
+            <LoadingButton
+              type="submit"
+              className="ph-btn ph-btn-primary"
+              busy={busy}
+              pendingLabel="Creating Account..."
+            >
+              <UserPlus size={15} /> Register Account
+            </LoadingButton>
           </div>
         </form>
       </div>

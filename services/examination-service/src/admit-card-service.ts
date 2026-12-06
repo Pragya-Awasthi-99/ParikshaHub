@@ -46,6 +46,9 @@ export class AdmitCardService {
                 application_id: string;
                 candidate_id: string;
                 roll_number: string;
+                centre_code: string;
+                shift_code: string;
+                seat_number: number;
                 max_version: number | null;
               }>
             >`
@@ -53,6 +56,9 @@ export class AdmitCardService {
                 sa.application_id,
                 sa.candidate_id,
                 sa.roll_number,
+                ec.code AS centre_code,
+                cs.shift_code AS shift_code,
+                sa.seat_number AS seat_number,
                 (
                   SELECT MAX(ac_prev.card_version)
                   FROM admit_cards ac_prev
@@ -75,6 +81,9 @@ export class AdmitCardService {
                 application_id: string;
                 candidate_id: string;
                 roll_number: string;
+                centre_code: string;
+                shift_code: string;
+                seat_number: number;
                 max_version: number | null;
               }>
             >`
@@ -82,12 +91,17 @@ export class AdmitCardService {
                 sa.application_id,
                 sa.candidate_id,
                 sa.roll_number,
+                ec.code AS centre_code,
+                cs.shift_code AS shift_code,
+                sa.seat_number AS seat_number,
                 (
                   SELECT MAX(ac_prev.card_version)
                   FROM admit_cards ac_prev
                   WHERE ac_prev.application_id = sa.application_id
                 ) AS max_version
               FROM seat_allocations sa
+              JOIN centre_shifts cs ON cs.id = sa.centre_shift_id
+              JOIN exam_centres ec ON ec.id = cs.centre_id
               WHERE sa.status = 'ACTIVE'
                 AND NOT EXISTS (
                   SELECT 1 FROM admit_cards ac_active
@@ -143,6 +157,9 @@ export class AdmitCardService {
             applicationId: alloc.application_id,
             candidateId: alloc.candidate_id,
             rollNumber: alloc.roll_number,
+            centreCode: alloc.centre_code,
+            shiftCode: alloc.shift_code,
+            seatNumber: alloc.seat_number,
             cardVersion,
             qrToken,
             status: 'PENDING',
@@ -193,6 +210,171 @@ export class AdmitCardService {
     );
   }
 
+  async generateTargetedCards(
+    input: { applicationIds: string[]; regenerateIfIssued?: boolean },
+    correlationId: string,
+  ) {
+    const uniqueAppIds = [...new Set(input.applicationIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueAppIds.length === 0) {
+      throw new ExamDomainError(400, 'At least one applicationId is required');
+    }
+    const now = await this.clock.now();
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(20260401)`;
+
+      const allocations = await tx.seatAllocation.findMany({
+        where: {
+          applicationId: { in: uniqueAppIds },
+          status: 'ACTIVE',
+        },
+        include: {
+          centreShift: { include: { centre: true } },
+        },
+        orderBy: { rollNumber: 'asc' },
+      });
+
+      const foundIds = new Set(allocations.map((a) => a.applicationId));
+      const unallocatedApplicationIds = uniqueAppIds.filter((id) => !foundIds.has(id));
+      if (allocations.length === 0) {
+        return {
+          batchRun: null,
+          targetedCount: uniqueAppIds.length,
+          queuedCount: 0,
+          skippedAlreadyIssuedCount: 0,
+          unallocatedApplicationIds,
+          message: 'None of the selected records currently have an ACTIVE seat allocation.',
+        };
+      }
+
+      const existingCards = await tx.admitCard.findMany({
+        where: { applicationId: { in: allocations.map((a) => a.applicationId) } },
+        orderBy: { cardVersion: 'desc' },
+      });
+      const existingByApp = new Map<string, typeof existingCards>();
+      for (const c of existingCards) {
+        const list = existingByApp.get(c.applicationId) ?? [];
+        list.push(c);
+        existingByApp.set(c.applicationId, list);
+      }
+
+      const toGenerate: Array<{
+        allocation: (typeof allocations)[number];
+        nextVersion: number;
+      }> = [];
+      let skippedAlreadyIssuedCount = 0;
+
+      for (const alloc of allocations) {
+        const cardsForApp = existingByApp.get(alloc.applicationId) ?? [];
+        const hasPending = cardsForApp.some((c) => c.status === 'PENDING');
+        const hasIssued = cardsForApp.some((c) => c.status === 'ISSUED');
+
+        if (hasPending) {
+          skippedAlreadyIssuedCount += 1;
+          continue;
+        }
+        if (hasIssued && !input.regenerateIfIssued) {
+          skippedAlreadyIssuedCount += 1;
+          continue;
+        }
+
+        if (hasIssued && input.regenerateIfIssued) {
+          await tx.admitCard.updateMany({
+            where: {
+              applicationId: alloc.applicationId,
+              status: { in: ['PENDING', 'ISSUED'] },
+            },
+            data: { status: 'REPLACED', updatedAt: now },
+          });
+        }
+
+        const maxVersion = cardsForApp[0]?.cardVersion ?? 0;
+        toGenerate.push({ allocation: alloc, nextVersion: maxVersion + 1 });
+      }
+
+      if (toGenerate.length === 0) {
+        return {
+          batchRun: null,
+          targetedCount: uniqueAppIds.length,
+          queuedCount: 0,
+          skippedAlreadyIssuedCount,
+          unallocatedApplicationIds,
+          message: 'Selected allocated candidates already have pending or issued admit cards.',
+        };
+      }
+
+      const batchRun = await tx.admitCardBatchRun.create({
+        data: {
+          batchType: 'TARGETED',
+          status: 'PROCESSING',
+          totalCards: toGenerate.length,
+          startedAt: now,
+        },
+      });
+
+      const cardRows: Prisma.AdmitCardCreateManyInput[] = [];
+      const outboxRows: Prisma.OutboxEventCreateManyInput[] = [];
+
+      for (const item of toGenerate) {
+        const admitCardId = randomUUID();
+        const alloc = item.allocation;
+        cardRows.push({
+          id: admitCardId,
+          batchRunId: batchRun.id,
+          applicationId: alloc.applicationId,
+          candidateId: alloc.candidateId,
+          rollNumber: alloc.rollNumber,
+          centreCode: alloc.centreShift.centre.code,
+          shiftCode: alloc.centreShift.shiftCode,
+          seatNumber: alloc.seatNumber,
+          cardVersion: item.nextVersion,
+          qrToken: randomUUID(),
+          status: 'PENDING',
+          priority: PRIORITY_LEVELS.BULK,
+        });
+
+        const envelope = createEventEnvelope({
+          eventType: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+          schemaVersion: 1,
+          correlationId,
+          occurredAt: now,
+          producer: 'examination-service',
+          aggregateId: admitCardId,
+          payload: {
+            admitCardId,
+            batchRunId: batchRun.id,
+            applicationId: alloc.applicationId,
+            cardVersion: item.nextVersion,
+            priority: PRIORITY_LEVELS.BULK,
+          },
+        });
+
+        outboxRows.push({
+          id: envelope.eventId,
+          aggregateId: admitCardId,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.ADMIT_CARD_REQUESTED,
+          priority: PRIORITY_LEVELS.BULK,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        });
+      }
+
+      await tx.admitCard.createMany({ data: cardRows });
+      await tx.outboxEvent.createMany({ data: outboxRows });
+
+      return {
+        batchRun,
+        targetedCount: uniqueAppIds.length,
+        queuedCount: cardRows.length,
+        skippedAlreadyIssuedCount,
+        unallocatedApplicationIds,
+        message: `Queued ${cardRows.length} targeted admit card(s) without triggering global bulk generation.`,
+      };
+    });
+  }
+
   async handlePhotoUpdatedEvent(params: {
     eventId: string;
     correlationId: string;
@@ -227,6 +409,9 @@ export class AdmitCardService {
           candidateId: params.payload.candidateId,
           status: 'ACTIVE',
         },
+        include: {
+          centreShift: { include: { centre: true } },
+        },
       });
       if (!allocation) {
         return { outcome: 'PHOTO_SYNCED_NO_ALLOCATION' as const };
@@ -244,6 +429,9 @@ export class AdmitCardService {
         applicationId: allocation.applicationId,
         candidateId: allocation.candidateId,
         rollNumber: allocation.rollNumber,
+        centreCode: allocation.centreShift.centre.code,
+        shiftCode: allocation.centreShift.shiftCode,
+        seatNumber: allocation.seatNumber,
         expectedPhotoKey: params.payload.photoKey,
         correlationId: params.correlationId,
         now,
@@ -262,6 +450,9 @@ export class AdmitCardService {
     return this.prisma.$transaction(async (tx) => {
       const allocation = await tx.seatAllocation.findUnique({
         where: { applicationId },
+        include: {
+          centreShift: { include: { centre: true } },
+        },
       });
       if (!allocation || allocation.status !== 'ACTIVE') {
         throw new ExamDomainError(409, 'Candidate does not have an ACTIVE seat allocation');
@@ -280,6 +471,9 @@ export class AdmitCardService {
         applicationId,
         candidateId: allocation.candidateId,
         rollNumber: allocation.rollNumber,
+        centreCode: allocation.centreShift.centre.code,
+        shiftCode: allocation.centreShift.shiftCode,
+        seatNumber: allocation.seatNumber,
         expectedPhotoKey: applicant?.photoKey ?? null,
         correlationId,
         now,
@@ -293,6 +487,9 @@ export class AdmitCardService {
       applicationId: string;
       candidateId: string;
       rollNumber: string;
+      centreCode: string;
+      shiftCode: string;
+      seatNumber: number;
       expectedPhotoKey: string | null;
       correlationId: string;
       now: Date;
@@ -329,6 +526,9 @@ export class AdmitCardService {
         applicationId: params.applicationId,
         candidateId: params.candidateId,
         rollNumber: params.rollNumber,
+        centreCode: params.centreCode,
+        shiftCode: params.shiftCode,
+        seatNumber: params.seatNumber,
         cardVersion: nextVersion,
         qrToken: randomUUID(),
         status: 'PENDING',
@@ -688,7 +888,15 @@ export class AdmitCardService {
     });
 
     const now = await this.clock.now();
-    const isValid = card.status === 'ISSUED' && allocation?.status === 'ACTIVE';
+    const rollMatchesCurrent = allocation?.rollNumber === card.rollNumber;
+    const isValid =
+      card.status === 'ISSUED' &&
+      allocation?.status === 'ACTIVE' &&
+      rollMatchesCurrent;
+
+    const rollMatch = /^PH26-(.+)-S(\d+)-\d+$/.exec(card.rollNumber);
+    const rollDerivedCentre = rollMatch?.[1] ?? null;
+    const rollDerivedShift = rollMatch?.[2] ? `SHIFT_${rollMatch[2]}` : null;
 
     // Strict Invariant 10: zero PII, zero photo, zero name/DOB/applicationNumber returned
     return {
@@ -696,8 +904,14 @@ export class AdmitCardService {
       status: card.status,
       cardVersion: card.cardVersion,
       rollNumber: card.rollNumber,
-      centreCode: allocation?.centreShift.centre.code ?? null,
-      shiftCode: allocation?.centreShift.shiftCode ?? null,
+      centreCode:
+        card.centreCode ??
+        rollDerivedCentre ??
+        (rollMatchesCurrent ? allocation?.centreShift.centre.code ?? null : null),
+      shiftCode:
+        card.shiftCode ??
+        rollDerivedShift ??
+        (rollMatchesCurrent ? allocation?.centreShift.shiftCode ?? null : null),
       verifiedAt: now.toISOString(),
     };
   }

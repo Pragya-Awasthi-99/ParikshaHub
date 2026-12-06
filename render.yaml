@@ -1,0 +1,70 @@
+services:
+  - type: web
+    name: parikshahub-cloud-demo
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: pnpm install --frozen-lockfile && pnpm run build:cloud
+    startCommand: pnpm run start:cloud
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: CLOCK_MODE
+        value: system
+      - key: ENABLE_TEST_CONTROLS
+        value: "false"
+      - key: SEED_DEMO_ACCOUNTS
+        value: "false"
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: S3_BUCKET_PHOTOS
+        value: parikshahub-photos
+      - key: S3_BUCKET_ADMIT_CARDS
+        value: parikshahub-admit-cards
+      - key: S3_BUCKET_SHEETS
+        value: parikshahub-sheets
+      - key: WORKER_PREFETCH
+        value: "3"
+      - key: OUTBOX_POLL_INTERVAL_MS
+        value: "2000"
+      - key: OUTBOX_IDLE_BACKOFF_MAX_MS
+        value: "10000"
+      - key: CLOUD_NOTIFY_SWEEP_MS
+        value: "5000"
+      - key: CLOUD_RESULT_SWEEP_MS
+        value: "10000"
+      - key: AUTH_JWT_SECRET
+        generateValue: true
+      - key: INTERNAL_SERVICE_TOKEN
+        generateValue: true
+      - key: DEPARTMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: TEST_CONTROL_TOKEN
+        generateValue: true
+      - key: PUBLIC_VERIFY_BASE_URL
+        sync: false
+      - key: APP_DATABASE_URL
+        sync: false
+      - key: EXAM_DATABASE_URL
+        sync: false
+      - key: EVAL_DATABASE_URL
+        sync: false
+      - key: RESULT_DATABASE_URL
+        sync: false
+      - key: NOTIFY_DATABASE_URL
+        sync: false
+      - key: RABBITMQ_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false

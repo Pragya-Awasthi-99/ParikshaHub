@@ -111,6 +111,39 @@ paths:
           description: Forbidden for other candidates
         "404":
           description: Candidate not found
+    patch:
+      summary: Update incomplete candidate profile fields and accessibility requirements (candidate JWT required)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Updated candidate profile
+        "409":
+          description: Profile locked after application submission
+  /api/v1/candidates/{id}/draft:
+    get:
+      summary: Retrieve server-persisted incomplete application draft and current wizard step
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Stored draft payload and step
+    put:
+      summary: Persist incomplete application wizard progress and step across sessions (B01)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Draft saved
   /api/v1/candidates/{id}/photo:
     post:
       summary: Upload candidate PNG/JPEG photo to S3-compatible storage
@@ -298,6 +331,14 @@ paths:
       responses:
         "202":
           description: Admit card generation batch queued
+  /api/v1/examination/admit-cards/generate-targeted:
+    post:
+      summary: Queue targeted admit card PDF generation for selected applicationIds without global bulk generation (CONTROLLER, B05)
+      responses:
+        "202":
+          description: Targeted admit card batch queued with queuedCount and skippedCount
+        "400":
+          description: Missing or invalid applicationIds array
   /api/v1/examination/admit-cards/batches:
     get:
       summary: List recent admit card generation batches and live progress
@@ -590,6 +631,14 @@ paths:
       responses:
         "200":
           description: Queued priority-9 regeneration job
+  /api/v1/evaluation/candidate/provisional-key:
+    get:
+      summary: View published PROVISIONAL answer key questions and objection eligibility for the candidate's authoritative scope/shift (never exposes REVISED keys or unpublished results, B08/B09)
+      responses:
+        "200":
+          description: Authoritative scope, shiftCode, published provisional key items (1..150), and objectionEligibility
+        "404":
+          description: No allocation or published provisional key found
   /api/v1/evaluation/objections:
     post:
       summary: Submit an answer key question objection (CANDIDATE / staff JWT)

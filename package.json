@@ -10,6 +10,10 @@
   },
   "scripts": {
     "build": "pnpm -r build",
+    "build:cloud": "pnpm --filter @parikshahub/shared build && pnpm --filter @parikshahub/application-service build && pnpm --filter @parikshahub/examination-service build && pnpm --filter @parikshahub/evaluation-service build && pnpm --filter @parikshahub/result-service build && pnpm --filter @parikshahub/notification-service build && pnpm --filter @parikshahub/simulators build && pnpm --filter @parikshahub/web build && pnpm --filter @parikshahub/cloud-runtime build",
+    "migrate:cloud": "node scripts/cloud-migrate.mjs",
+    "seed:cloud": "node scripts/cloud-seed.mjs",
+    "start:cloud": "node --max-old-space-size=384 apps/cloud-runtime/dist/index.js",
     "test": "pnpm -r test",
     "test:connectivity": "vitest run tests/integration/connectivity.test.ts",
     "test:scenario1": "vitest run tests/integration/scenario1.test.ts",

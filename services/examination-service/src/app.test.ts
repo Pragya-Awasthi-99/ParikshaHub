@@ -249,4 +249,109 @@ describe('examination-service foundation and deterministic allocator', () => {
       .send({});
     expect(regenOwner.status).toBe(202);
   });
+
+  it('supports targeted admit card generation without global bulk (B05) and preserves historical QR metadata (B07)', async () => {
+    const logger = createLogger('examination-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const targetAppId = '11111111-1111-4111-8111-111111111111';
+    const mockCards = {
+      generateTargetedCards: vi.fn().mockResolvedValue({
+        batchRun: { id: 'batch-targeted', batchType: 'TARGETED', status: 'PROCESSING', totalCards: 1 },
+        targetedCount: 1,
+        queuedCount: 1,
+        skippedAlreadyIssuedCount: 0,
+        unallocatedApplicationIds: [],
+        message: 'Queued 1 targeted admit card(s) without triggering global bulk generation.',
+      }),
+      verifyQrToken: vi.fn().mockResolvedValue({
+        valid: false,
+        status: 'REPLACED',
+        cardVersion: 1,
+        rollNumber: 'PH26-UAT-C01-S1-0001',
+        centreCode: 'UAT-C01',
+        shiftCode: 'SHIFT_1',
+        verifiedAt: new Date().toISOString(),
+      }),
+    } as unknown as AdmitCardService;
+
+    const app = buildExaminationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      admitCardService: mockCards,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+    });
+
+    const candToken = signAuthToken(
+      { sub: 'u1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C1', candidateId: 'cand-1' },
+      jwtSecret,
+    );
+    const ctrlToken = signAuthToken(
+      { sub: 'u2', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+
+    const forbidden = await request(app)
+      .post('/api/v1/examination/admit-cards/generate-targeted')
+      .set('authorization', `Bearer ${candToken}`)
+      .send({ applicationIds: [targetAppId] });
+    expect(forbidden.status).toBe(403);
+
+    const targetedRes = await request(app)
+      .post('/api/v1/examination/admit-cards/generate-targeted')
+      .set('authorization', `Bearer ${ctrlToken}`)
+      .send({ applicationIds: [targetAppId] });
+    expect(targetedRes.status).toBe(202);
+    expect(targetedRes.body.queuedCount).toBe(1);
+
+    const qrRes = await request(app).get('/api/v1/examination/admit-cards/verify/tok-v1');
+    expect(qrRes.status).toBe(404);
+    expect(qrRes.body.valid).toBe(false);
+    expect(qrRes.body.status).toBe('REPLACED');
+    expect(qrRes.body.rollNumber).toBe('PH26-UAT-C01-S1-0001');
+    expect(qrRes.body.centreCode).toBe('UAT-C01');
+    expect(qrRes.body.shiftCode).toBe('SHIFT_1');
+  });
+
+  it('returns historical snapshot centreCode/shiftCode when AdmitCardService.verifyQrToken checks replaced v1 card', async () => {
+    const { AdmitCardService } = await import('./admit-card-service');
+    const fakePrisma = {
+      admitCard: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'card-v1',
+          applicationId: 'app-1',
+          rollNumber: 'PH26-UAT-C01-S1-0001',
+          centreCode: 'UAT-C01',
+          shiftCode: 'SHIFT_1',
+          cardVersion: 1,
+          status: 'REPLACED',
+        }),
+      },
+      seatAllocation: {
+        findUnique: vi.fn().mockResolvedValue({
+          applicationId: 'app-1',
+          rollNumber: 'PH26-UAT-C02-S1-0002',
+          status: 'ACTIVE',
+          centreShift: {
+            shiftCode: 'SHIFT_1',
+            centre: { code: 'UAT-C02' },
+          },
+        }),
+      },
+    };
+    const svc = new AdmitCardService(
+      fakePrisma as never,
+      new InjectableClock('system'),
+      createLogger('admit-qr-test', 'error'),
+      {} as never,
+      'http://localhost:8080',
+    );
+    const verified = await svc.verifyQrToken('tok-v1');
+    expect(verified.valid).toBe(false);
+    expect(verified.status).toBe('REPLACED');
+    expect(verified.rollNumber).toBe('PH26-UAT-C01-S1-0001');
+    expect(verified.centreCode).toBe('UAT-C01');
+    expect(verified.shiftCode).toBe('SHIFT_1');
+  });
 });

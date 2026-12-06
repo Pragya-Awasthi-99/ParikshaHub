@@ -1,0 +1,26 @@
+{
+  "name": "@parikshahub/cloud-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@parikshahub/application-service": "workspace:*",
+    "@parikshahub/evaluation-service": "workspace:*",
+    "@parikshahub/examination-service": "workspace:*",
+    "@parikshahub/notification-service": "workspace:*",
+    "@parikshahub/result-service": "workspace:*",
+    "@parikshahub/shared": "workspace:*",
+    "@parikshahub/simulators": "workspace:*",
+    "express": "^4.21.2",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.3"
+  }
+}

@@ -316,6 +316,28 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
     );
 
     app.post(
+      '/api/v1/examination/admit-cards/generate-targeted',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const parsed = z
+          .object({
+            applicationIds: z.array(z.string().uuid()).min(1).max(100),
+            regenerateIfIssued: z.boolean().optional(),
+          })
+          .safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const result = await cards.generateTargetedCards(
+          parsed.data,
+          getCorrelationId() ?? 'unknown',
+        );
+        res.status(result.queuedCount > 0 ? 202 : 200).json(result);
+      }),
+    );
+
+    app.post(
       '/api/v1/examination/admit-cards/regenerate/:applicationId',
       asyncRoute(async (req, res) => {
         const existing = await cards.getCandidateCardStatus(req.params.applicationId!).catch(() => null);

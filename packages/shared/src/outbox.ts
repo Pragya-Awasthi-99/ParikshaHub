@@ -20,6 +20,8 @@ export interface OutboxStore {
 export class OutboxRelay {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  private stopped = true;
+  private currentDelayMs: number;
 
   constructor(
     private readonly store: OutboxStore,
@@ -27,18 +29,51 @@ export class OutboxRelay {
     private readonly logger: Logger,
     private readonly intervalMs = 250,
     private readonly batchSize = 200,
-  ) {}
+    private readonly idleBackoffMaxMs = 0,
+  ) {
+    this.currentDelayMs = intervalMs;
+  }
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => {
-      void this.flushOnce();
-    }, this.intervalMs);
+    if (!this.stopped) return;
+    this.stopped = false;
+    if (this.idleBackoffMaxMs <= this.intervalMs) {
+      this.timer = setInterval(() => {
+        void this.flushOnce();
+      }, this.intervalMs);
+      return;
+    }
+    const tick = () => {
+      if (this.stopped) return;
+      void this.flushOnce()
+        .then((published) => {
+          this.currentDelayMs =
+            published > 0
+              ? this.intervalMs
+              : Math.min(Math.max(this.currentDelayMs * 2, this.intervalMs), this.idleBackoffMaxMs);
+        })
+        .catch(() => {
+          this.currentDelayMs = Math.min(
+            Math.max(this.currentDelayMs * 2, this.intervalMs),
+            this.idleBackoffMaxMs,
+          );
+        })
+        .finally(() => {
+          if (!this.stopped) {
+            this.timer = setTimeout(tick, this.currentDelayMs);
+            this.timer.unref();
+          }
+        });
+    };
+    this.timer = setTimeout(tick, this.intervalMs);
+    this.timer.unref();
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
   }

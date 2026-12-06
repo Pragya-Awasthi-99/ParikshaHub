@@ -2,6 +2,8 @@
   "name": "@parikshahub/examination-service",
   "version": "0.1.0",
   "private": true,
+  "main": "dist/runtime.js",
+  "types": "dist/runtime.d.ts",
   "scripts": {
     "build": "prisma generate && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -8,8 +8,16 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useAbortableLoader } from '../components/LoadingContext';
+import {
+  InlineRefreshBadge,
+  JobStatusBanner,
+  LoadingButton,
+  SkeletonStatGrid,
+  SkeletonTable,
+} from '../components/LoadingPrimitives';
 import { useToast } from '../components/ToastContext';
-import { apiJson, formatIst } from '../lib/api';
+import { apiJson, formatIst, isAbortError } from '../lib/api';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
@@ -136,19 +144,26 @@ export function ScanningHubDashboardPage() {
   const [searchRoll, setSearchRoll] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
+  const [hasLoadedData, setHasLoadedData] = useState(false);
   const [error, setError] = useState('');
+  const scanLoader = useAbortableLoader();
 
   const loadData = useCallback(async () => {
     if (user?.role !== 'SCANNING_OPERATOR') return;
+    const { signal, isCurrent } = scanLoader.begin();
+    setLoadingData(true);
     try {
       const [cRes, ovRes, bRes, sRes] = await Promise.all([
-        apiJson<{ items: CentreItem[] }>('/api/v1/examination/centres'),
-        apiJson<EvalOverview>('/api/v1/evaluation/overview'),
-        apiJson<{ items: BatchSessionView[] }>('/api/v1/evaluation/batches'),
+        apiJson<{ items: CentreItem[] }>('/api/v1/examination/centres', { signal }),
+        apiJson<EvalOverview>('/api/v1/evaluation/overview', { signal }),
+        apiJson<{ items: BatchSessionView[] }>('/api/v1/evaluation/batches', { signal }),
         apiJson<{ items: AnswerSheetRow[] }>(
           `/api/v1/evaluation/sheets?limit=50${selectedCentre ? `&centreCode=${encodeURIComponent(selectedCentre)}` : ''}`,
+          { signal },
         ),
       ]);
+      if (!isCurrent()) return;
       setCentres(cRes.items);
       if (!selectedCentre && cRes.items[0]) {
         setSelectedCentre(cRes.items[0].code);
@@ -156,10 +171,15 @@ export function ScanningHubDashboardPage() {
       setOverview(ovRes);
       setBatches(bRes.items);
       setSheets(sRes.items);
+      setHasLoadedData(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed loading scanning hub state');
+      if (!isAbortError(err) && isCurrent()) {
+        setError(err instanceof Error ? err.message : 'Failed loading scanning hub state');
+      }
+    } finally {
+      if (isCurrent()) setLoadingData(false);
     }
-  }, [user?.role, selectedCentre]);
+  }, [user?.role, selectedCentre, scanLoader]);
 
   useEffect(() => {
     void loadData();
@@ -304,9 +324,18 @@ export function ScanningHubDashboardPage() {
   );
 
   const headerActions = (
-    <button type="button" className="ph-btn ph-btn-sm" onClick={() => void loadData()}>
-      <RefreshCw size={14} /> Refresh
-    </button>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+      <InlineRefreshBadge active={hasLoadedData && loadingData} label="Updating..." />
+      <LoadingButton
+        type="button"
+        className="ph-btn ph-btn-sm"
+        busy={loadingData}
+        pendingLabel="Refreshing..."
+        onClick={() => void loadData()}
+      >
+        <RefreshCw size={14} /> Refresh
+      </LoadingButton>
+    </div>
   );
 
   return (
@@ -320,12 +349,16 @@ export function ScanningHubDashboardPage() {
 
       {tab === 'overview' && (
         <>
-          <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
-            <StatCard label="Upload Batches" value={overview?.totalBatches ?? 0} />
-            <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Out of ${overview?.totalSheets ?? 0} stored`} />
-            <StatCard label="Needs Review" value={overview?.requiresReviewSheets ?? 0} hint="Unreadable or non-standard scans" />
-            <StatCard label="Rejected / Corrupt" value={overview?.corruptSheets ?? 0} />
-          </div>
+          {!hasLoadedData && loadingData ? (
+            <SkeletonStatGrid count={4} />
+          ) : (
+            <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
+              <StatCard label="Upload Batches" value={overview?.totalBatches ?? 0} />
+              <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Out of ${overview?.totalSheets ?? 0} stored`} />
+              <StatCard label="Needs Review" value={overview?.requiresReviewSheets ?? 0} hint="Unreadable or non-standard scans" />
+              <StatCard label="Rejected / Corrupt" value={overview?.corruptSheets ?? 0} />
+            </div>
+          )}
 
           {((overview?.requiresReviewSheets ?? 0) > 0 || (overview?.corruptSheets ?? 0) > 0) && (
             <AlertBanner tone="warning" title="Manual Review Required for Quarantined Scans">
@@ -481,8 +514,13 @@ export function ScanningHubDashboardPage() {
 
       {tab === 'batches' && (
         <section className="ph-card">
-          <h2 className="ph-h2">Upload Batch Sessions ({batches.length})</h2>
-          {batches.length === 0 ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h2 className="ph-h2" style={{ margin: 0 }}>Upload Batch Sessions ({batches.length})</h2>
+            <InlineRefreshBadge active={hasLoadedData && loadingData} />
+          </div>
+          {!hasLoadedData && loadingData ? (
+            <SkeletonTable rows={4} cols={6} label="Loading batch sessions..." />
+          ) : batches.length === 0 ? (
             <EmptyState title="No Upload Batches Yet" description="Upload candidate sheets under Sheet Ingestion to record a scanning batch." />
           ) : (
             <div className="ph-table-wrap">
@@ -525,10 +563,15 @@ export function ScanningHubDashboardPage() {
       {tab === 'sheets' && (
         <section className="ph-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <h2 className="ph-h2" style={{ margin: 0 }}>Uploaded Answer Sheets ({filteredSheets.length})</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <h2 className="ph-h2" style={{ margin: 0 }}>Uploaded Answer Sheets ({filteredSheets.length})</h2>
+              <InlineRefreshBadge active={hasLoadedData && loadingData} />
+            </div>
             <input className="ph-input" style={{ maxWidth: 260 }} value={searchRoll} onChange={(e) => setSearchRoll(e.target.value)} placeholder="Search roll number..." />
           </div>
-          {filteredSheets.length === 0 ? (
+          {!hasLoadedData && loadingData ? (
+            <SkeletonTable rows={5} cols={6} label="Loading uploaded answer sheets..." />
+          ) : filteredSheets.length === 0 ? (
             <EmptyState title="No Answer Sheets Found" description="Answer sheets uploaded for the selected centre appear here once received." />
           ) : (
             <div className="ph-table-wrap">
@@ -625,10 +668,12 @@ export function ScanningHubDashboardPage() {
           </label>
 
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.95rem' }}>
-            <button
+            <LoadingButton
               type="button"
               className="ph-btn ph-btn-primary"
-              disabled={busy || rollTotal === 0}
+              busy={busy}
+              disabled={rollTotal === 0}
+              pendingLabel="Uploading Batch..."
               onClick={() =>
                 void runSimulatorBatch({
                   targetHub: hubCode,
@@ -638,11 +683,12 @@ export function ScanningHubDashboardPage() {
               }
             >
               <ScanLine size={15} /> {abortAfterSheets.trim() ? 'Start & Interrupt Batch' : 'Upload Simulated Batch'}
-            </button>
-            <button
+            </LoadingButton>
+            <LoadingButton
               type="button"
               className="ph-btn"
-              disabled={busy}
+              busy={busy}
+              pendingLabel="Resuming..."
               onClick={() =>
                 void runSimulatorBatch({
                   targetHub: hubCode,
@@ -652,11 +698,13 @@ export function ScanningHubDashboardPage() {
               }
             >
               Resume Interrupted Batch
-            </button>
-            <button
+            </LoadingButton>
+            <LoadingButton
               type="button"
               className="ph-btn"
-              disabled={busy || rollTotal === 0}
+              busy={busy}
+              disabled={rollTotal === 0}
+              pendingLabel="Submitting Duplicate..."
               onClick={() =>
                 void runSimulatorBatch({
                   targetHub: `${hubCode}-DUP`,
@@ -666,7 +714,7 @@ export function ScanningHubDashboardPage() {
               }
             >
               <ShieldAlert size={15} /> Submit Duplicate Batch
-            </button>
+            </LoadingButton>
           </div>
         </section>
       )}

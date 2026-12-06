@@ -6,9 +6,11 @@ import {
   createEventEnvelope,
   createLogger,
   eventEnvelopeSchema,
+  fetchWithRetry,
   hashPassword,
   InjectableClock,
   isAuthorizedTestControl,
+  isTransientNetworkError,
   parseCookies,
   requireInternalServiceAuth,
   resolveInternalServiceToken,
@@ -157,5 +159,46 @@ describe('@parikshahub/shared foundation', () => {
       .set('x-internal-service-token', internalToken);
     expect(ok.status).toBe(200);
     expect(ok.body.ok).toBe(true);
+  });
+
+  it('retries transient ECONNRESET fetch failures boundedly without swallowing AbortError or HTTP errors', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const econnresetErr = Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+      });
+      expect(isTransientNetworkError(econnresetErr)).toBe(true);
+      expect(isTransientNetworkError(new Error('Invalid input'))).toBe(false);
+
+      let calls = 0;
+      globalThis.fetch = (async () => {
+        calls += 1;
+        if (calls < 3) {
+          throw econnresetErr;
+        }
+        return new globalThis.Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof globalThis.fetch;
+
+      const res = await fetchWithRetry('http://127.0.0.1:49999/test', undefined, {
+        maxRetries: 3,
+        baseDelayMs: 25,
+      });
+      expect(calls).toBe(3);
+      expect(res.status).toBe(200);
+
+      // Must NOT retry AbortError
+      let abortCalls = 0;
+      globalThis.fetch = (async () => {
+        abortCalls += 1;
+        throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      }) as typeof globalThis.fetch;
+
+      await expect(
+        fetchWithRetry('http://127.0.0.1:49999/abort', undefined, { maxRetries: 3, baseDelayMs: 25 }),
+      ).rejects.toThrow('aborted');
+      expect(abortCalls).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

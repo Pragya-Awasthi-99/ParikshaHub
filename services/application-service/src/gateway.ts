@@ -1,3 +1,5 @@
+import { fetchWithRetry } from '@parikshahub/shared';
+
 export interface GatewayChargeInput {
   merchantTxnRef: string;
   applicationId: string;
@@ -82,7 +84,7 @@ export class HttpPaymentGatewayClient implements PaymentGatewayClient {
   }
 
   async queryStatus(merchantTxnRef: string): Promise<GatewayStatusResult> {
-    const response = await fetch(
+    const response = await fetchWithRetry(
       `${this.baseUrl}/simulators/payment/status/${encodeURIComponent(merchantTxnRef)}`,
       { signal: AbortSignal.timeout(this.timeoutMs) },
     );

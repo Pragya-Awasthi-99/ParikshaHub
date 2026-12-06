@@ -227,6 +227,107 @@ export class ScoringAndNormalisationService {
     );
   }
 
+  async getCandidateProvisionalKeyView(params: {
+    candidateId: string;
+    rollNumber?: string;
+    resolvedShiftCode?: string | null;
+  }) {
+    const cleanRoll = params.rollNumber?.trim().toUpperCase();
+    const sheet = await this.prisma.answerSheet.findFirst({
+      where: cleanRoll
+        ? { rollNumber: cleanRoll }
+        : { candidateId: params.candidateId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        examScope: true,
+        shiftCode: true,
+        rollNumber: true,
+        candidateId: true,
+        ingestionStatus: true,
+      },
+    });
+
+    const authoritativeRoll = cleanRoll ?? sheet?.rollNumber ?? null;
+    const authoritativeShift = (sheet?.shiftCode ?? params.resolvedShiftCode ?? null)?.toUpperCase() ?? null;
+    let authoritativeScope: string | null = sheet?.examScope ?? null;
+
+    if (!authoritativeScope && authoritativeShift) {
+      const globalProv = await this.prisma.answerKey.findFirst({
+        where: { scope: 'GLOBAL', shiftCode: authoritativeShift, stage: 'PROVISIONAL' },
+        orderBy: { version: 'desc' },
+        select: { scope: true },
+      });
+      if (globalProv) {
+        authoritativeScope = globalProv.scope;
+      }
+    }
+
+    if (!authoritativeScope || !authoritativeShift) {
+      return {
+        provisionalKeyAvailable: false,
+        objectionEligible: false,
+        reason:
+          'No answer sheet or published provisional answer key is linked to your roll number yet.',
+        rollNumber: authoritativeRoll,
+        examScope: null,
+        shiftCode: authoritativeShift,
+        keyVersion: null,
+        publishedAt: null,
+        questions: [],
+      };
+    }
+
+    const [provisionalKey, revisedKey] = await Promise.all([
+      this.prisma.answerKey.findFirst({
+        where: { scope: authoritativeScope, shiftCode: authoritativeShift, stage: 'PROVISIONAL' },
+        orderBy: { version: 'desc' },
+      }),
+      this.prisma.answerKey.findFirst({
+        where: { scope: authoritativeScope, shiftCode: authoritativeShift, stage: 'REVISED' },
+        orderBy: { version: 'desc' },
+        select: { id: true, version: true },
+      }),
+    ]);
+
+    if (!provisionalKey) {
+      return {
+        provisionalKeyAvailable: false,
+        objectionEligible: false,
+        reason: `Provisional answer key has not been published yet for scope ${authoritativeScope} (${authoritativeShift}).`,
+        rollNumber: authoritativeRoll,
+        examScope: authoritativeScope,
+        shiftCode: authoritativeShift,
+        keyVersion: null,
+        publishedAt: null,
+        questions: [],
+      };
+    }
+
+    const questions = (provisionalKey.questions as unknown as AnswerKeyQuestion[])
+      .slice()
+      .sort((a, b) => a.questionNo - b.questionNo)
+      .map((q) => ({
+        questionNo: q.questionNo,
+        correctOptions: [...q.correctOptions],
+        isDropped: Boolean(q.isDropped),
+      }));
+
+    return {
+      provisionalKeyAvailable: true,
+      objectionEligible: !revisedKey,
+      reason: revisedKey
+        ? 'The provisional objection challenge window is closed because the revised key has already been finalised.'
+        : 'Provisional answer key is published and open for question-level challenges (₹100 refundable if upheld).',
+      rollNumber: authoritativeRoll,
+      examScope: provisionalKey.scope,
+      shiftCode: provisionalKey.shiftCode,
+      answerKeyId: provisionalKey.id,
+      keyVersion: provisionalKey.version,
+      publishedAt: provisionalKey.createdAt.toISOString(),
+      questions,
+    };
+  }
+
   async listAnswerKeys(scope?: string, shiftCode?: string) {
     return this.prisma.answerKey.findMany({
       where: {

@@ -133,6 +133,72 @@ export function registerGracefulShutdown(
   process.on('SIGTERM', () => void handle('SIGTERM'));
 }
 
+const TRANSIENT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+]);
+
+export function isTransientNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+    seen.add(cur);
+    const rec = cur as { code?: unknown; message?: unknown; name?: unknown; cause?: unknown };
+    if (typeof rec.code === 'string' && TRANSIENT_ERROR_CODES.has(rec.code)) {
+      return true;
+    }
+    const msg = typeof rec.message === 'string' ? rec.message : '';
+    if (
+      msg.includes('ECONNRESET') ||
+      msg.includes('fetch failed') ||
+      msg.includes('socket hang up') ||
+      msg.includes('other side closed')
+    ) {
+      return true;
+    }
+    if (rec.cause) {
+      queue.push(rec.cause);
+    }
+  }
+  return false;
+}
+
+export async function fetchWithRetry(
+  url: string,
+  init?: globalThis.RequestInit,
+  options?: { maxRetries?: number; baseDelayMs?: number },
+): Promise<globalThis.Response> {
+  const maxRetries = Math.max(options?.maxRetries ?? 3, 0);
+  const baseDelayMs = Math.max(options?.baseDelayMs ?? 150, 25);
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      lastErr = err;
+      const aborted =
+        err instanceof Error &&
+        (err.name === 'AbortError' || err.name === 'TimeoutError');
+      if (aborted || !isTransientNetworkError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      const delayMs = Math.min(baseDelayMs * 2 ** attempt, 2000);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export const DEFAULT_DEV_JWT_SECRET = 'parikshahub-dev-jwt-secret-change-me';
 
 export function warnIfInsecureProductionConfig(

@@ -9,8 +9,16 @@ import {
   Send,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useAbortableLoader } from '../components/LoadingContext';
+import {
+  InlineRefreshBadge,
+  JobStatusBanner,
+  LoadingButton,
+  SkeletonStatGrid,
+  SkeletonTable,
+} from '../components/LoadingPrimitives';
 import { useToast } from '../components/ToastContext';
-import { apiJson, formatIst } from '../lib/api';
+import { apiJson, formatIst, isAbortError } from '../lib/api';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
@@ -232,25 +240,36 @@ export function EvaluationDashboardPage() {
   >([]);
 
   const [busy, setBusy] = useState(false);
+  const [loadingCore, setLoadingCore] = useState(true);
+  const [hasLoadedCore, setHasLoadedCore] = useState(false);
   const [error, setError] = useState('');
+  const evalLoader = useAbortableLoader();
 
   const loadState = useCallback(async () => {
     if (user?.role !== 'EVALUATOR') return;
+    const { signal, isCurrent } = evalLoader.begin();
+    setLoadingCore(true);
     try {
       const qScope = encodeURIComponent(scope.trim().toUpperCase() || 'GLOBAL');
       const [ov, ak, sj, nr, pub, al, obj] = await Promise.all([
-        apiJson<EvalOverview>(`/api/v1/evaluation/overview?scope=${qScope}`),
-        apiJson<{ items: AnswerKeyRecord[] }>(`/api/v1/evaluation/answer-keys?scope=${qScope}`),
-        apiJson<{ items: ScoringJobRecord[] }>(`/api/v1/evaluation/scoring-jobs?scope=${qScope}`),
-        apiJson<{ items: NormalisationRunRecord[] }>(`/api/v1/evaluation/normalisation/runs?scope=${qScope}`),
-        apiJson<{ items: PublicationRunRecord[] }>(`/api/v1/results/publications?scope=${qScope}`),
-        apiJson<{ items: typeof alerts }>(`/api/v1/evaluation/alerts?scope=${qScope}`).catch(() => ({
-          items: [],
-        })),
+        apiJson<EvalOverview>(`/api/v1/evaluation/overview?scope=${qScope}`, { signal }),
+        apiJson<{ items: AnswerKeyRecord[] }>(`/api/v1/evaluation/answer-keys?scope=${qScope}`, { signal }),
+        apiJson<{ items: ScoringJobRecord[] }>(`/api/v1/evaluation/scoring-jobs?scope=${qScope}`, { signal }),
+        apiJson<{ items: NormalisationRunRecord[] }>(`/api/v1/evaluation/normalisation/runs?scope=${qScope}`, { signal }),
+        apiJson<{ items: PublicationRunRecord[] }>(`/api/v1/results/publications?scope=${qScope}`, { signal }),
+        apiJson<{ items: typeof alerts }>(`/api/v1/evaluation/alerts?scope=${qScope}`, { signal }).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return { items: [] };
+        }),
         apiJson<{ items: typeof objections }>(
           `/api/v1/evaluation/objections?scope=${qScope}&limit=25`,
-        ).catch(() => ({ items: [] })),
+          { signal },
+        ).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return { items: [] };
+        }),
       ]);
+      if (!isCurrent()) return;
       setOverview(ov);
       setKeys(ak.items);
       setJobs(sj.items);
@@ -262,15 +281,25 @@ export function EvaluationDashboardPage() {
       if (nr.items.length > 0) {
         const preview = await apiJson<{ items: MeritPreviewItem[] }>(
           `/api/v1/evaluation/admin/merit-preview?scope=${qScope}`,
-        ).catch(() => ({ items: [] }));
+          { signal },
+        ).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return { items: [] };
+        });
+        if (!isCurrent()) return;
         setPreviewItems(preview.items);
       } else {
         setPreviewItems([]);
       }
+      setHasLoadedCore(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed loading evaluation workspace');
+      if (!isAbortError(err) && isCurrent()) {
+        setError(err instanceof Error ? err.message : 'Failed loading evaluation workspace');
+      }
+    } finally {
+      if (isCurrent()) setLoadingCore(false);
     }
-  }, [user?.role, scope]);
+  }, [user?.role, scope, evalLoader]);
 
   useEffect(() => {
     void loadState();
@@ -534,6 +563,7 @@ export function EvaluationDashboardPage() {
 
   const headerActions = (
     <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
+      <InlineRefreshBadge active={hasLoadedCore && loadingCore} label="Updating..." />
       <input
         className="ph-input"
         style={{ width: 130, padding: '0.32rem 0.5rem', fontSize: '0.82rem' }}
@@ -542,9 +572,15 @@ export function EvaluationDashboardPage() {
         aria-label="Examination scope"
         placeholder="Scope (GLOBAL)"
       />
-      <button type="button" className="ph-btn ph-btn-sm" onClick={() => void loadState()}>
+      <LoadingButton
+        type="button"
+        className="ph-btn ph-btn-sm"
+        busy={loadingCore}
+        pendingLabel="Refreshing..."
+        onClick={() => void loadState()}
+      >
         <RefreshCw size={14} /> Refresh
-      </button>
+      </LoadingButton>
     </div>
   );
 
@@ -559,12 +595,16 @@ export function EvaluationDashboardPage() {
 
       {tab === 'overview' && (
         <>
-          <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
-            <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Total in scope: ${overview?.totalSheets ?? 0}`} />
-            <StatCard label="Pending Sheet Review" value={overview?.requiresReviewSheets ?? 0} hint="Must resolve before normalisation" />
-            <StatCard label="Pending Objections" value={pendingObjectionsCount} hint={`${objections.length} total filed`} />
-            <StatCard label="Evaluation Stage" value={lifecycleStage} hint={latestNorm ? `Norm v${latestNorm.version}` : 'No normalisation yet'} />
-          </div>
+          {!hasLoadedCore && loadingCore ? (
+            <SkeletonStatGrid count={4} />
+          ) : (
+            <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
+              <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Total in scope: ${overview?.totalSheets ?? 0}`} />
+              <StatCard label="Pending Sheet Review" value={overview?.requiresReviewSheets ?? 0} hint="Must resolve before normalisation" />
+              <StatCard label="Pending Objections" value={pendingObjectionsCount} hint={`${objections.length} total filed`} />
+              <StatCard label="Evaluation Stage" value={lifecycleStage} hint={latestNorm ? `Norm v${latestNorm.version}` : 'No normalisation yet'} />
+            </div>
+          )}
 
           {unackAlertsCount > 0 && (
             <AlertBanner tone="warning" title="Corrupt Sheet Operator Alerts">
@@ -659,14 +699,16 @@ export function EvaluationDashboardPage() {
                 <button type="button" className="ph-btn ph-btn-sm" onClick={() => setDraftQuestions(defaultQuestions('allA'))}>Fill All A Baseline</button>
               </div>
             )}
-            <button
+            <LoadingButton
               type="button"
               className="ph-btn ph-btn-primary"
-              disabled={busy || (Boolean(latestShiftKey) && changedFromLatest.length === 0)}
+              busy={busy}
+              disabled={Boolean(latestShiftKey) && changedFromLatest.length === 0}
+              pendingLabel="Saving Key..."
               onClick={() => setConfirmKeyOpen(true)}
             >
               {latestShiftKey ? `Publish Revised Key v${latestShiftKey.version + 1} (${changedFromLatest.length} edits)` : 'Publish Provisional Key v1'}
-            </button>
+            </LoadingButton>
           </div>
 
           <div className="ph-key-grid">
@@ -732,12 +774,36 @@ export function EvaluationDashboardPage() {
                   Ensures every shift is scored against consistent key stages before Z-score normalisation runs.
                 </p>
               </div>
-              <button type="button" className="ph-btn ph-btn-primary" disabled={busy} onClick={() => void handleRunNormalisation()}>
+              <LoadingButton
+                type="button"
+                className="ph-btn ph-btn-primary"
+                busy={busy}
+                pendingLabel="Normalising..."
+                onClick={() => void handleRunNormalisation()}
+              >
                 Run Completeness &amp; Normalisation
-              </button>
+              </LoadingButton>
             </div>
 
-            {jobs.length === 0 ? (
+            {jobs.some((j) => j.status === 'RUNNING' || j.status === 'QUEUED') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.85rem' }}>
+                {jobs
+                  .filter((j) => j.status === 'RUNNING' || j.status === 'QUEUED')
+                  .map((j) => (
+                    <JobStatusBanner
+                      key={j.id}
+                      title={`Scoring ${j.shiftCode} (Key v${j.keyVersion} · ${j.stage})`}
+                      status={j.status}
+                      processed={j.scoredSheets}
+                      total={j.totalSheets}
+                    />
+                  ))}
+              </div>
+            )}
+
+            {!hasLoadedCore && loadingCore ? (
+              <SkeletonTable rows={4} cols={6} label="Loading scoring jobs..." />
+            ) : jobs.length === 0 ? (
               <EmptyState title="No Scoring Jobs Yet" description="Publish a provisional answer key under Answer Keys to start background scoring." />
             ) : (
               <div className="ph-table-wrap">
@@ -940,14 +1006,16 @@ export function EvaluationDashboardPage() {
                     <option value="SHIFT_2">SHIFT_2</option>
                     <option value="SHIFT_3">SHIFT_3</option>
                   </select>
-                  <button
+                  <LoadingButton
                     type="button"
                     className="ph-btn ph-btn-primary ph-btn-sm"
-                    disabled={busy || !objections.some((o) => o.status === 'UPHELD' && o.shiftCode === shiftCode)}
+                    busy={busy}
+                    disabled={!objections.some((o) => o.status === 'UPHELD' && o.shiftCode === shiftCode)}
+                    pendingLabel="Revising Key..."
                     onClick={() => void handleApplyUpheldToRevisedKey()}
                   >
                     <RefreshCw size={14} /> Apply Upheld ({shiftCode}) to Revised Key
-                  </button>
+                  </LoadingButton>
                 </div>
               </div>
 
@@ -985,12 +1053,24 @@ export function EvaluationDashboardPage() {
                           <td style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                             {o.status === 'SUBMITTED' && o.paymentStatus === 'PAID' && (
                               <>
-                                <button type="button" className="ph-btn ph-btn-sm ph-btn-primary" disabled={busy} onClick={() => void handleResolveObjection(o.id, 'UPHELD')}>
+                                <LoadingButton
+                                  type="button"
+                                  className="ph-btn ph-btn-sm ph-btn-primary"
+                                  busy={busy}
+                                  pendingLabel="Saving..."
+                                  onClick={() => void handleResolveObjection(o.id, 'UPHELD')}
+                                >
                                   Uphold
-                                </button>
-                                <button type="button" className="ph-btn ph-btn-sm" disabled={busy} onClick={() => void handleResolveObjection(o.id, 'REJECTED')}>
+                                </LoadingButton>
+                                <LoadingButton
+                                  type="button"
+                                  className="ph-btn ph-btn-sm"
+                                  busy={busy}
+                                  pendingLabel="Saving..."
+                                  onClick={() => void handleResolveObjection(o.id, 'REJECTED')}
+                                >
                                   Reject
-                                </button>
+                                </LoadingButton>
                               </>
                             )}
                           </td>
@@ -1081,14 +1161,16 @@ export function EvaluationDashboardPage() {
                 <CheckCircle2 size={16} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
                 Current Stage in <span className="ph-mono">{scope}</span>: <strong>{lifecycleStage}</strong>
               </div>
-              <button
+              <LoadingButton
                 type="button"
                 className="ph-btn ph-btn-primary"
-                disabled={busy || publications.length === 0}
+                busy={busy}
+                disabled={publications.length === 0}
+                pendingLabel="Publishing..."
                 onClick={() => setConfirmPublishOpen(true)}
               >
                 <Send size={15} /> {publishAtInput ? 'Schedule Final Publication' : 'Publish Revised Results Now'}
-              </button>
+              </LoadingButton>
             </div>
             <div className="ph-grid ph-grid-2" style={{ gap: '0.75rem' }}>
               <label className="ph-field">

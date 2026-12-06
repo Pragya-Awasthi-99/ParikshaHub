@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
+import { isTransientNetworkError } from '@parikshahub/shared';
 
 export type Opt = 'A' | 'B' | 'C' | 'D';
 export type Choice = Opt | 'BLANK';
@@ -7,10 +8,31 @@ export type Choice = Opt | 'BLANK';
 export async function jsonFetch<T>(
   url: string,
   init?: RequestInit,
+  options?: { maxRetries?: number; baseDelayMs?: number },
 ): Promise<{ status: number; body: T; headers: Headers }> {
-  const res = await fetch(url, init);
-  const body = (await res.json().catch(() => ({}))) as T;
-  return { status: res.status, body, headers: res.headers };
+  const maxRetries = Math.max(options?.maxRetries ?? 4, 0);
+  const baseDelayMs = Math.max(options?.baseDelayMs ?? 150, 25);
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const res = await fetch(url, init);
+      const body = (await res.json().catch(() => ({}))) as T;
+      return { status: res.status, body, headers: res.headers };
+    } catch (err) {
+      lastErr = err;
+      const aborted =
+        err instanceof Error &&
+        (err.name === 'AbortError' || err.name === 'TimeoutError');
+      if (aborted || !isTransientNetworkError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      const delayMs = Math.min(baseDelayMs * 2 ** attempt, 2000);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastErr;
 }
 
 function crc32(buf: Buffer): number {
@@ -93,8 +115,9 @@ export async function seedIsolatedAllocatedCohort(params: {
   tag: string;
   countPerShift: number;
   shifts: Array<'SHIFT_1' | 'SHIFT_2'>;
+  candidateIds?: string[];
 }) {
-  const { appUrl, examUrl, testControlToken, correlationId, tag, countPerShift, shifts } = params;
+  const { appUrl, examUrl, testControlToken, correlationId, tag, countPerShift, shifts, candidateIds } = params;
   const d1 = `D-${tag}-1`;
   const d2 = `D-${tag}-2`;
   const d3 = `D-${tag}-3`;
@@ -164,7 +187,7 @@ export async function seedIsolatedAllocatedCohort(params: {
     for (let i = 0; i < countPerShift; i += 1) {
       const idx = sIdx * countPerShift + i;
       const appId = randomUUID();
-      const candId = randomUUID();
+      const candId = candidateIds?.[idx] ?? randomUUID();
       const appNum = `BULK-${tag}-${idx}`;
       candidates.push({ applicationId: appId, applicationNumber: appNum, candidateId: candId, shiftCode });
       bulkApplicants.push({

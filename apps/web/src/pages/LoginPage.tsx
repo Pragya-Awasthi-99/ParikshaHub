@@ -5,7 +5,8 @@ import { useAuth } from '../auth/AuthContext';
 import { apiJson } from '../lib/api';
 import { defaultHomeForRole } from '../lib/roles';
 import { PublicLayout } from '../components/PublicLayout';
-import { AlertBanner, LoadingState, StatusBadge } from '../components/UiPrimitives';
+import { DelayedLoadingPanel, LoadingButton } from '../components/LoadingPrimitives';
+import { AlertBanner, StatusBadge } from '../components/UiPrimitives';
 
 interface DemoAccount {
   role: string;
@@ -43,7 +44,7 @@ export function LoginPage() {
   if (loading) {
     return (
       <PublicLayout title="Portal Sign In">
-        <LoadingState label="Checking active session..." />
+        <DelayedLoadingPanel loading={true} label="Checking active session..." />
       </PublicLayout>
     );
   }
@@ -124,9 +125,14 @@ export function LoginPage() {
                   />
                 </label>
 
-                <button type="submit" className="ph-btn ph-btn-primary" disabled={busy}>
-                  <LogIn size={15} /> {busy ? 'Signing In...' : 'Sign In'}
-                </button>
+                <LoadingButton
+                  type="submit"
+                  className="ph-btn ph-btn-primary"
+                  busy={busy}
+                  pendingLabel="Signing In..."
+                >
+                  <LogIn size={15} /> Sign In
+                </LoadingButton>
               </div>
             </form>
 

@@ -14,6 +14,12 @@ export const baseEnvSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60_000).default(250),
+  OUTBOX_IDLE_BACKOFF_MAX_MS: z.coerce.number().int().min(0).max(120_000).default(0),
   AUTH_JWT_SECRET: z.string().min(16).default('parikshahub-dev-jwt-secret-change-me'),
   PORT: z.coerce.number().int().positive().default(4000),
 });

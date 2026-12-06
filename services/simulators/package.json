@@ -2,6 +2,8 @@
   "name": "@parikshahub/simulators",
   "version": "0.1.0",
   "private": true,
+  "main": "dist/runtime.js",
+  "types": "dist/runtime.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

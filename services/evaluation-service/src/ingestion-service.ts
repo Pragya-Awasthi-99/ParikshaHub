@@ -3,6 +3,7 @@ import {
   type Clock,
   createEventEnvelope,
   EVENT_TYPES,
+  fetchWithRetry,
   type Logger,
   type SheetIngestedPayload,
 } from '@parikshahub/shared';
@@ -54,12 +55,15 @@ export class HttpRollResolver implements RollResolver {
     const map = new Map<string, ResolvedRollInfo>();
     if (rollNumbers.length === 0) return map;
 
-    const res = await fetch(`${this.examinationUrl}/api/v1/examination/allocations/resolve-rolls`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ rollNumbers }),
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await fetchWithRetry(
+      `${this.examinationUrl}/api/v1/examination/allocations/resolve-rolls`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rollNumbers }),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
     if (!res.ok) {
       throw new Error(`Failed resolving rollNumbers from examination-service: HTTP ${res.status}`);
     }

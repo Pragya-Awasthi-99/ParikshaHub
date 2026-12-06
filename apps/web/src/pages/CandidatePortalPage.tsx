@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
@@ -15,8 +15,15 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useAbortableLoader, useDelayedPending } from '../components/LoadingContext';
+import {
+  InlineRefreshBadge,
+  JobStatusBanner,
+  LoadingButton,
+  SkeletonStatGrid,
+} from '../components/LoadingPrimitives';
 import { useToast } from '../components/ToastContext';
-import { ApiError, apiJson, formatIst, formatIstDate } from '../lib/api';
+import { ApiError, apiJson, formatIst, formatIstDate, isAbortError } from '../lib/api';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
@@ -132,6 +139,29 @@ interface ApplicationDraft {
   districtPref3?: string;
 }
 
+interface ProvisionalKeyQuestion {
+  questionNo: number;
+  correctOptions: Array<'A' | 'B' | 'C' | 'D'>;
+  isDropped: boolean;
+}
+
+interface ProvisionalKeyView {
+  provisionalKeyAvailable: boolean;
+  objectionEligible: boolean;
+  reason: string;
+  rollNumber: string | null;
+  examScope: string | null;
+  shiftCode: string | null;
+  answerKeyId?: string;
+  keyVersion: number | null;
+  publishedAt: string | null;
+  questions: ProvisionalKeyQuestion[];
+}
+
+function draftStorageKey(candidateId: string): string {
+  return `ph_candidate_draft_${candidateId}`;
+}
+
 const DEFAULT_DISTRICTS = ['D01', 'D02', 'D03', 'D04', 'D05', 'D06', 'D07', 'D08', 'D09', 'D10'];
 const CATEGORIES = ['GENERAL', 'OBC', 'EWS', 'SC', 'ST'] as const;
 const WAIVER_CATEGORIES = new Set(['SC', 'ST', 'PWD']);
@@ -209,7 +239,8 @@ export function CandidatePortalPage() {
   const [resultStatusMsg, setResultStatusMsg] = useState<string>('Checking result visibility...');
   const [showPdfPreview, setShowPdfPreview] = useState(false);
 
-  // Saved draft & wizard form state (persists across refresh & login for incomplete applications)
+  // Saved draft & wizard form state (persists across navigation, refresh & login for incomplete applications)
+  const hydratedCandidateIdRef = useRef<string | null>(null);
   const [step, setStep] = useState(1);
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [fullName, setFullName] = useState('');
@@ -230,8 +261,12 @@ export function CandidatePortalPage() {
   const [photoVersion, setPhotoVersion] = useState(1);
 
   const [busy, setBusy] = useState(false);
+  const [lifecycleLoading, setLifecycleLoading] = useState(true);
+  const [hasLoadedLifecycle, setHasLoadedLifecycle] = useState(false);
   const [error, setError] = useState('');
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
+  const lifecycleLoader = useAbortableLoader();
+  const initialLifecycleLoadDelay = useDelayedPending(!hasLoadedLifecycle && lifecycleLoading);
 
   const [objections, setObjections] = useState<
     Array<{
@@ -248,7 +283,9 @@ export function CandidatePortalPage() {
       createdAt: string;
     }>
   >([]);
-  const [objScope, setObjScope] = useState('GLOBAL');
+  const [provisionalKeyView, setProvisionalKeyView] = useState<ProvisionalKeyView | null>(null);
+  const [keyQuestionFilter, setKeyQuestionFilter] = useState<'1-50' | '51-100' | '101-150' | 'dropped' | 'all'>('1-50');
+  const [keyQuestionSearch, setKeyQuestionSearch] = useState('');
   const [objQuestionNo, setObjQuestionNo] = useState(1);
   const [objProposedAnswer, setObjProposedAnswer] = useState<'A' | 'B' | 'C' | 'D'>('B');
   const [objRationale, setObjRationale] = useState('');
@@ -275,9 +312,27 @@ export function CandidatePortalPage() {
       .catch(() => undefined);
   }, [user?.role]);
 
-  // Hydrate candidate profile & persisted application draft across refreshes and subsequent logins
+  // Hydrate candidate profile & persisted draft ONCE per candidateId so background refreshes never overwrite edits
   useEffect(() => {
-    if (!candidate) return;
+    if (!candidate) {
+      hydratedCandidateIdRef.current = null;
+      setDraftLoaded(false);
+      return;
+    }
+
+    if (candidate.application) {
+      try {
+        sessionStorage.removeItem(draftStorageKey(candidate.id));
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+
+    if (hydratedCandidateIdRef.current === candidate.id) {
+      return;
+    }
+    hydratedCandidateIdRef.current = candidate.id;
+
     setFullName(candidate.fullName);
     setPhone(candidate.phone);
     setDob(candidate.dob.slice(0, 10));
@@ -290,17 +345,73 @@ export function CandidatePortalPage() {
     setRequiresGroundFloor(candidate.requiresGroundFloor);
     setRequiresScribe(candidate.requiresScribe);
 
-    if (candidate.application || draftLoaded) return;
+    if (candidate.application) {
+      setDraftLoaded(true);
+      return;
+    }
+
+    type LocalDraftState = {
+      step?: number;
+      fullName?: string;
+      phone?: string;
+      dob?: string;
+      category?: (typeof CATEGORIES)[number];
+      isPwd?: boolean;
+      pref1?: string;
+      pref2?: string;
+      pref3?: string;
+      requiresGroundFloor?: boolean;
+      requiresScribe?: boolean;
+    };
+    let parsedLocalDraft: LocalDraftState | null = null;
+    try {
+      const raw = sessionStorage.getItem(draftStorageKey(candidate.id));
+      if (raw) {
+        parsedLocalDraft = JSON.parse(raw) as LocalDraftState;
+      }
+    } catch {
+      parsedLocalDraft = null;
+    }
+
+    const localDraft = parsedLocalDraft;
+    if (localDraft) {
+      if (typeof localDraft.step === 'number') {
+        setStep(Math.max(1, Math.min(APPLICATION_STEPS.length, localDraft.step)));
+      }
+      if (typeof localDraft.fullName === 'string') setFullName(localDraft.fullName);
+      if (typeof localDraft.phone === 'string') setPhone(localDraft.phone);
+      if (typeof localDraft.dob === 'string') setDob(localDraft.dob);
+      if (localDraft.category && CATEGORIES.includes(localDraft.category)) {
+        setCategory(localDraft.category);
+      }
+      if (typeof localDraft.isPwd === 'boolean') setIsPwd(localDraft.isPwd);
+      if (localDraft.pref1) setPref1(localDraft.pref1);
+      if (localDraft.pref2) setPref2(localDraft.pref2);
+      if (localDraft.pref3) setPref3(localDraft.pref3);
+      if (typeof localDraft.requiresGroundFloor === 'boolean') {
+        setRequiresGroundFloor(localDraft.requiresGroundFloor);
+      }
+      if (typeof localDraft.requiresScribe === 'boolean') {
+        setRequiresScribe(localDraft.requiresScribe);
+      }
+    }
 
     let active = true;
     apiJson<{ draft: ApplicationDraft | null }>(`/api/v1/candidates/${candidate.id}/draft`)
       .then((res) => {
         if (!active) return;
-        if (res.draft) {
+        if (res.draft && !localDraft) {
           setStep(Math.max(1, Math.min(APPLICATION_STEPS.length, res.draft.step)));
           if (res.draft.districtPref1) setPref1(res.draft.districtPref1);
           if (res.draft.districtPref2) setPref2(res.draft.districtPref2);
           if (res.draft.districtPref3) setPref3(res.draft.districtPref3);
+        } else if (res.draft && localDraft) {
+          if (typeof localDraft.step !== 'number') {
+            setStep(Math.max(1, Math.min(APPLICATION_STEPS.length, res.draft.step)));
+          }
+          if (!localDraft.pref1 && res.draft.districtPref1) setPref1(res.draft.districtPref1);
+          if (!localDraft.pref2 && res.draft.districtPref2) setPref2(res.draft.districtPref2);
+          if (!localDraft.pref3 && res.draft.districtPref3) setPref3(res.draft.districtPref3);
         }
         setDraftLoaded(true);
       })
@@ -310,87 +421,221 @@ export function CandidatePortalPage() {
     return () => {
       active = false;
     };
-  }, [candidate, draftLoaded]);
+  }, [candidate]);
 
-  const loadCandidateLifecycle = useCallback(async () => {
-    if (!candidate?.id) return;
-
+  // Continuously persist incomplete form progress (never raw photo bytes) across navigation, refresh & re-login
+  useEffect(() => {
+    if (!candidate || candidate.application || !draftLoaded) return;
     try {
-      const notifRes = await apiJson<{ items: typeof notifications }>(
-        '/api/v1/notifications/deliveries?limit=25',
-      ).catch(() => ({ items: [] }));
-      setNotifications(notifRes.items);
-    } catch {
-      setNotifications([]);
-    }
-
-    if (!candidate.application?.id) {
-      setAppDetails(null);
-      setAllocData(null);
-      setAdmitCard(null);
-      setPublishedResult(null);
-      setObjections([]);
-      setResultStatusMsg('Results become visible after application, examination, and final release.');
-      return;
-    }
-
-    const appId = candidate.application.id;
-    try {
-      const detailedApp = await apiJson<DetailedApplication>(`/api/v1/applications/${appId}`);
-      setAppDetails(detailedApp);
-    } catch {
-      setAppDetails(null);
-    }
-
-    let rollNumber: string | null = null;
-    try {
-      const alloc = await apiJson<AllocationDetailsResponse>(
-        `/api/v1/examination/allocations/by-application/${appId}`,
+      sessionStorage.setItem(
+        draftStorageKey(candidate.id),
+        JSON.stringify({
+          step,
+          fullName,
+          phone,
+          dob,
+          category,
+          isPwd,
+          pref1,
+          pref2,
+          pref3,
+          requiresGroundFloor,
+          requiresScribe,
+        }),
       );
-      setAllocData(alloc);
-      rollNumber = alloc.allocation?.rollNumber ?? null;
     } catch {
-      setAllocData(null);
+      // ignore storage errors
     }
 
-    try {
-      const card = await apiJson<AdmitCardDetails>(
-        `/api/v1/examination/admit-cards/by-application/${appId}`,
-      );
-      setAdmitCard(card);
-    } catch {
-      setAdmitCard(null);
-    }
+    const timer = window.setTimeout(() => {
+      const distinctPrefs = new Set([pref1, pref2, pref3]).size === 3;
+      void apiJson(`/api/v1/candidates/${candidate.id}/draft`, {
+        method: 'PUT',
+        trackLoading: false,
+        body: JSON.stringify({
+          step,
+          ...(distinctPrefs
+            ? { districtPref1: pref1, districtPref2: pref2, districtPref3: pref3 }
+            : {}),
+        }),
+      }).catch(() => undefined);
 
-    if (rollNumber) {
-      try {
-        const resData = await apiJson<PublishedResultDetails>(
-          `/api/v1/results/by-roll/${encodeURIComponent(rollNumber)}`,
-        );
-        setPublishedResult(resData);
-        setResultStatusMsg('Final results published.');
-      } catch (err) {
-        setPublishedResult(null);
-        setResultStatusMsg(
-          err instanceof ApiError && err.status === 403
-            ? 'Results have not been released yet.'
-            : 'Evaluation results are not available yet.',
-        );
+      if (fullName.trim().length >= 2 && phone.trim().length >= 8 && dob) {
+        void apiJson(`/api/v1/candidates/${candidate.id}`, {
+          method: 'PATCH',
+          trackLoading: false,
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            phone: phone.trim(),
+            dob,
+            category,
+            isPwd,
+            requiresGroundFloor,
+            requiresScribe: isPwd ? requiresScribe : false,
+          }),
+        }).catch(() => undefined);
       }
-    } else {
-      setPublishedResult(null);
-      setResultStatusMsg('Awaiting seat allocation and examination.');
-    }
+    }, 450);
 
-    try {
-      const objRes = await apiJson<{ items: typeof objections }>(
-        '/api/v1/evaluation/objections?limit=25',
-      ).catch(() => ({ items: [] }));
-      setObjections(objRes.items);
-    } catch {
-      setObjections([]);
-    }
-  }, [candidate?.id, candidate?.application?.id]);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    candidate,
+    draftLoaded,
+    step,
+    fullName,
+    phone,
+    dob,
+    category,
+    isPwd,
+    pref1,
+    pref2,
+    pref3,
+    requiresGroundFloor,
+    requiresScribe,
+  ]);
+
+  const loadCandidateLifecycle = useCallback(
+    async (options?: { background?: boolean }) => {
+      if (!candidate?.id) return;
+      const { signal, isCurrent } = lifecycleLoader.begin();
+      const trackLoading = !options?.background;
+      if (trackLoading) setLifecycleLoading(true);
+
+      try {
+        const notifRes = await apiJson<{ items: typeof notifications }>(
+          '/api/v1/notifications/deliveries?limit=25',
+          { signal, trackLoading },
+        ).catch((err) => {
+          if (isAbortError(err)) throw err;
+          return { items: [] };
+        });
+        if (!isCurrent()) return;
+        setNotifications(notifRes.items);
+
+        if (!candidate.application?.id) {
+          setAppDetails(null);
+          setAllocData(null);
+          setAdmitCard(null);
+          setPublishedResult(null);
+          setProvisionalKeyView(null);
+          setObjections([]);
+          setResultStatusMsg('Results become visible after application, examination, and final release.');
+          setHasLoadedLifecycle(true);
+          return;
+        }
+
+        const appId = candidate.application.id;
+        try {
+          const detailedApp = await apiJson<DetailedApplication>(`/api/v1/applications/${appId}`, {
+            signal,
+            trackLoading,
+          });
+          if (!isCurrent()) return;
+          setAppDetails(detailedApp);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          if (!isCurrent()) return;
+          setAppDetails(null);
+        }
+
+        let rollNumber: string | null = null;
+        try {
+          const alloc = await apiJson<AllocationDetailsResponse>(
+            `/api/v1/examination/allocations/by-application/${appId}`,
+            { signal, trackLoading },
+          );
+          if (!isCurrent()) return;
+          setAllocData(alloc);
+          rollNumber = alloc.allocation?.rollNumber ?? null;
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          if (!isCurrent()) return;
+          setAllocData(null);
+        }
+
+        try {
+          const card = await apiJson<AdmitCardDetails>(
+            `/api/v1/examination/admit-cards/by-application/${appId}`,
+            { signal, trackLoading },
+          );
+          if (!isCurrent()) return;
+          setAdmitCard(card);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          if (!isCurrent()) return;
+          setAdmitCard(null);
+        }
+
+        if (rollNumber) {
+          try {
+            const provView = await apiJson<ProvisionalKeyView>(
+              `/api/v1/evaluation/candidate/provisional-key?rollNumber=${encodeURIComponent(rollNumber)}`,
+              { signal, trackLoading },
+            );
+            if (!isCurrent()) return;
+            setProvisionalKeyView(provView);
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            if (!isCurrent()) return;
+            setProvisionalKeyView(null);
+          }
+
+          try {
+            const resData = await apiJson<PublishedResultDetails>(
+              `/api/v1/results/by-roll/${encodeURIComponent(rollNumber)}`,
+              { signal, trackLoading },
+            );
+            if (!isCurrent()) return;
+            setPublishedResult(resData);
+            setResultStatusMsg('Final results published.');
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            if (!isCurrent()) return;
+            setPublishedResult(null);
+            setResultStatusMsg(
+              err instanceof ApiError && err.status === 403
+                ? 'Results have not been released yet.'
+                : 'Evaluation results are not available yet.',
+            );
+          }
+        } else {
+          setProvisionalKeyView(null);
+          setPublishedResult(null);
+          setResultStatusMsg('Awaiting seat allocation and examination.');
+        }
+
+        try {
+          const objRes = await apiJson<{ items: typeof objections }>(
+            '/api/v1/evaluation/objections?limit=25',
+            { signal, trackLoading },
+          ).catch((err) => {
+            if (isAbortError(err)) throw err;
+            return { items: [] };
+          });
+          if (!isCurrent()) return;
+          setObjections(objRes.items);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          if (!isCurrent()) return;
+          setObjections([]);
+        }
+        if (isCurrent()) {
+          setHasLoadedLifecycle(true);
+        }
+      } catch (err) {
+        if (!isAbortError(err) && isCurrent()) {
+          setHasLoadedLifecycle(true);
+        }
+      } finally {
+        if (trackLoading && isCurrent()) {
+          setLifecycleLoading(false);
+        }
+      }
+    },
+    [candidate?.id, candidate?.application?.id, lifecycleLoader],
+  );
 
   useEffect(() => {
     void loadCandidateLifecycle();
@@ -399,7 +644,7 @@ export function CandidatePortalPage() {
   useEffect(() => {
     if (admitCard?.status !== 'PENDING') return;
     const timer = setInterval(() => {
-      void loadCandidateLifecycle();
+      void loadCandidateLifecycle({ background: true });
     }, 2000);
     return () => clearInterval(timer);
   }, [admitCard?.status, loadCandidateLifecycle]);
@@ -427,14 +672,30 @@ export function CandidatePortalPage() {
     reader.readAsDataURL(file);
   }
 
+  async function uploadPendingPhotoIfSelected(): Promise<boolean> {
+    if (!candidate || !photoBase64) return false;
+    await apiJson(`/api/v1/candidates/${candidate.id}/photo`, {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64: photoBase64 }),
+    });
+    setPhotoBase64('');
+    setPhotoFileName('');
+    setEditingPhoto(false);
+    setPhotoVersion((v) => v + 1);
+    return true;
+  }
+
   async function saveProgressAndGoToStep(
     nextStep: number,
-    options?: { updateProfile?: boolean; savePrefs?: boolean },
+    options?: { updateProfile?: boolean; savePrefs?: boolean; uploadPendingPhoto?: boolean },
   ) {
     if (!candidate) return;
     setError('');
     setBusy(true);
     try {
+      if (options?.uploadPendingPhoto && photoBase64) {
+        await uploadPendingPhotoIfSelected();
+      }
       if (options?.updateProfile && !candidate.application) {
         await apiJson(`/api/v1/candidates/${candidate.id}`, {
           method: 'PATCH',
@@ -472,14 +733,7 @@ export function CandidatePortalPage() {
     setError('');
     setBusy(true);
     try {
-      await apiJson(`/api/v1/candidates/${candidate.id}/photo`, {
-        method: 'POST',
-        body: JSON.stringify({ imageBase64: photoBase64 }),
-      });
-      setPhotoBase64('');
-      setPhotoFileName('');
-      setEditingPhoto(false);
-      setPhotoVersion((v) => v + 1);
+      await uploadPendingPhotoIfSelected();
       await refreshMe();
       await loadCandidateLifecycle();
       toast.showSuccess(
@@ -539,6 +793,12 @@ export function CandidatePortalPage() {
 
       await refreshMe();
       await loadCandidateLifecycle();
+
+      try {
+        sessionStorage.removeItem(draftStorageKey(candidate.id));
+      } catch {
+        // ignore storage errors
+      }
 
       if (appRes.feeWaiverEligible) {
         toast.showSuccess(
@@ -621,15 +881,16 @@ export function CandidatePortalPage() {
 
   async function handleSubmitAndPayObjection(e: FormEvent) {
     e.preventDefault();
-    if (!allocData?.allocation?.rollNumber) return;
+    if (!allocData?.allocation?.rollNumber || !provisionalKeyView?.provisionalKeyAvailable) return;
     setError('');
     setBusy(true);
     try {
       const created = await apiJson<{ objection: { id: string } }>('/api/v1/evaluation/objections', {
         method: 'POST',
         body: JSON.stringify({
-          scope: objScope.trim().toUpperCase() || 'GLOBAL',
-          shiftCode: allocData.allocation.centreShift.shiftCode,
+          ...(provisionalKeyView.answerKeyId ? { answerKeyId: provisionalKeyView.answerKeyId } : {}),
+          ...(provisionalKeyView.examScope ? { scope: provisionalKeyView.examScope } : {}),
+          shiftCode: provisionalKeyView.shiftCode ?? allocData.allocation.centreShift.shiftCode,
           rollNumber: allocData.allocation.rollNumber,
           questionNo: Number(objQuestionNo),
           proposedAnswer: objProposedAnswer,
@@ -643,7 +904,6 @@ export function CandidatePortalPage() {
       });
       setObjRationale('');
       toast.showSuccess(`Objection for Q${objQuestionNo} submitted and ₹100 fee confirmed.`);
-      await new Promise((r) => setTimeout(r, 300));
       await loadCandidateLifecycle();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Objection submission failed');
@@ -662,7 +922,6 @@ export function CandidatePortalPage() {
         body: JSON.stringify({}),
       });
       toast.showSuccess('₹100 objection fee confirmed.');
-      await new Promise((r) => setTimeout(r, 300));
       await loadCandidateLifecycle();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Objection payment failed');
@@ -788,13 +1047,18 @@ export function CandidatePortalPage() {
     : null;
 
   const headerActions = (
-    <button
-      type="button"
-      className="ph-btn ph-btn-sm"
-      onClick={() => void refreshWorkspace()}
-    >
-      <RefreshCw size={14} /> Refresh
-    </button>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+      <InlineRefreshBadge active={hasLoadedLifecycle && lifecycleLoading} label="Updating..." />
+      <LoadingButton
+        type="button"
+        className="ph-btn ph-btn-sm"
+        busy={lifecycleLoading}
+        pendingLabel="Refreshing..."
+        onClick={() => void refreshWorkspace()}
+      >
+        <RefreshCw size={14} /> Refresh
+      </LoadingButton>
+    </div>
   );
 
   return (
@@ -808,6 +1072,9 @@ export function CandidatePortalPage() {
 
       {/* 1. OVERVIEW */}
       {section === 'overview' && (
+        initialLifecycleLoadDelay ? (
+          <SkeletonStatGrid count={4} />
+        ) : (
         <>
           <section className="ph-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
@@ -920,6 +1187,7 @@ export function CandidatePortalPage() {
             </section>
           </div>
         </>
+        )
       )}
 
       {/* 2. MY APPLICATION */}
@@ -1054,14 +1322,16 @@ export function CandidatePortalPage() {
                     )}
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.65rem', flexWrap: 'wrap' }}>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-sm ph-btn-primary"
-                      disabled={busy || !photoBase64}
+                      busy={busy}
+                      disabled={!photoBase64}
+                      pendingLabel="Uploading..."
                       onClick={() => void handleSavePhoto()}
                     >
-                      <Upload size={14} /> {busy ? 'Uploading...' : 'Save Photograph'}
-                    </button>
+                      <Upload size={14} /> Save Photograph
+                    </LoadingButton>
                     <button
                       type="button"
                       className="ph-btn ph-btn-sm"
@@ -1169,10 +1439,11 @@ export function CandidatePortalPage() {
                     <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
                       Changes save automatically to your draft.
                     </span>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
+                      busy={busy}
+                      pendingLabel="Saving..."
                       onClick={() => {
                         if (fullName.trim().length < 2 || phone.trim().length < 8) {
                           setError('Please enter valid full name and mobile number (8+ digits).');
@@ -1182,7 +1453,7 @@ export function CandidatePortalPage() {
                       }}
                     >
                       Save &amp; Continue
-                    </button>
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1230,14 +1501,15 @@ export function CandidatePortalPage() {
                     <button type="button" className="ph-btn" disabled={busy} onClick={() => setStep(1)}>
                       Back
                     </button>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
+                      busy={busy}
+                      pendingLabel="Saving..."
                       onClick={() => void saveProgressAndGoToStep(3, { updateProfile: true })}
                     >
                       Save &amp; Continue
-                    </button>
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1279,15 +1551,16 @@ export function CandidatePortalPage() {
                           <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--color-border)' }}>
                             <input type="file" accept="image/png,image/jpeg" onChange={handlePhotoFile} />
                             {photoBase64 && (
-                              <button
+                              <LoadingButton
                                 type="button"
                                 className="ph-btn ph-btn-sm ph-btn-primary"
                                 style={{ marginTop: '0.5rem' }}
-                                disabled={busy}
+                                busy={busy}
+                                pendingLabel="Uploading..."
                                 onClick={() => void handleSavePhoto()}
                               >
                                 <Upload size={14} /> Save Replacement Photograph
-                              </button>
+                              </LoadingButton>
                             )}
                           </div>
                         )}
@@ -1304,16 +1577,17 @@ export function CandidatePortalPage() {
                               <img src={photoBase64} alt="Preview" style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--color-border)' }} />
                               <div style={{ flex: 1 }}>
                                 <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{photoFileName}</div>
-                                <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>Ready to save.</div>
+                                <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>Selected — will be saved securely when uploaded or on Save &amp; Continue.</div>
                               </div>
-                              <button
+                              <LoadingButton
                                 type="button"
                                 className="ph-btn ph-btn-sm ph-btn-primary"
-                                disabled={busy}
+                                busy={busy}
+                                pendingLabel="Uploading..."
                                 onClick={() => void handleSavePhoto()}
                               >
                                 <Upload size={14} /> Upload Now
-                              </button>
+                              </LoadingButton>
                             </>
                           ) : (
                             <div style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
@@ -1328,14 +1602,15 @@ export function CandidatePortalPage() {
                     <button type="button" className="ph-btn" disabled={busy} onClick={() => setStep(2)}>
                       Back
                     </button>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
-                      onClick={() => void saveProgressAndGoToStep(4)}
+                      busy={busy}
+                      pendingLabel={photoBase64 ? 'Saving Photo...' : 'Saving...'}
+                      onClick={() => void saveProgressAndGoToStep(4, { uploadPendingPhoto: Boolean(photoBase64) })}
                     >
                       Save &amp; Continue
-                    </button>
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1356,10 +1631,11 @@ export function CandidatePortalPage() {
                     <button type="button" className="ph-btn" disabled={busy} onClick={() => setStep(3)}>
                       Back
                     </button>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
+                      busy={busy}
+                      pendingLabel="Saving..."
                       onClick={() => {
                         if (new Set([pref1, pref2, pref3]).size !== 3) {
                           setError('Preferences 1, 2, and 3 must be three distinct districts.');
@@ -1369,7 +1645,7 @@ export function CandidatePortalPage() {
                       }}
                     >
                       Save &amp; Continue
-                    </button>
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1413,14 +1689,15 @@ export function CandidatePortalPage() {
                     <button type="button" className="ph-btn" disabled={busy} onClick={() => setStep(4)}>
                       Back
                     </button>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
+                      busy={busy}
+                      pendingLabel="Saving..."
                       onClick={() => void saveProgressAndGoToStep(6, { updateProfile: true, savePrefs: true })}
                     >
                       Save &amp; Review Application
-                    </button>
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1461,14 +1738,15 @@ export function CandidatePortalPage() {
                     <button type="button" className="ph-btn" disabled={busy} onClick={() => setStep(5)}>
                       Back
                     </button>
-                    <button
+                    <LoadingButton
                       type="button"
                       className="ph-btn ph-btn-primary"
-                      disabled={busy}
+                      busy={busy}
+                      pendingLabel="Submitting..."
                       onClick={() => void handleSubmitApplication()}
                     >
-                      {busy ? 'Submitting...' : 'Submit Application'}
-                    </button>
+                      Submit Application
+                    </LoadingButton>
                   </div>
                 </>
               )}
@@ -1535,14 +1813,15 @@ export function CandidatePortalPage() {
                 <AlertBanner tone="warning" title="Payment Verification in Progress">
                   Your previous fee attempt is awaiting gateway confirmation. Click below to verify payment status safely without risking a duplicate charge.
                 </AlertBanner>
-                <button
+                <LoadingButton
                   type="button"
                   className="ph-btn ph-btn-primary"
-                  disabled={busy}
+                  busy={busy}
+                  pendingLabel="Verifying Payment..."
                   onClick={() => void handleReconcileIntent(pendingIntent.id)}
                 >
                   <RefreshCw size={15} /> Verify Payment Status
-                </button>
+                </LoadingButton>
               </div>
             ) : (
               <div>
@@ -1557,14 +1836,15 @@ export function CandidatePortalPage() {
                     Pay securely to confirm your application and enter the seat allocation pool.
                   </div>
                 </div>
-                <button
+                <LoadingButton
                   type="button"
                   className="ph-btn ph-btn-primary"
-                  disabled={busy}
+                  busy={busy}
+                  pendingLabel="Processing Payment..."
                   onClick={() => setConfirmPayOpen(true)}
                 >
                   <CreditCard size={15} /> Pay ₹{activeApp.feeAmountInr} Examination Fee
-                </button>
+                </LoadingButton>
               </div>
             )}
           </section>
@@ -1665,9 +1945,11 @@ export function CandidatePortalPage() {
                   description="Your admit card PDF will appear here once your seat is allocated and admit card generation runs."
                 />
               ) : admitCard.status === 'PENDING' ? (
-                <AlertBanner tone="warning" title="Admit Card Generating">
-                  Your admit card PDF (version {admitCard.cardVersion}) is queued for generation and will appear automatically when ready.
-                </AlertBanner>
+                <JobStatusBanner
+                  title={`Admit Card PDF Generation (v${admitCard.cardVersion})`}
+                  status="PENDING"
+                  subtitle="Your hall ticket PDF is queued for background generation and will appear automatically once ready."
+                />
               ) : (
                 <div>
                   <p style={{ marginTop: 0, fontSize: '0.88rem', color: 'var(--color-text-muted)' }}>
@@ -1800,129 +2082,260 @@ export function CandidatePortalPage() {
       )}
 
       {/* 6. OBJECTIONS */}
-      {section === 'objections' && (
-        <div className="ph-grid ph-grid-2" style={{ alignItems: 'start' }}>
-          <section className="ph-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <h2 className="ph-h2" style={{ margin: 0 }}>
-                <MessageSquareWarning size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
-                Submit Answer Key Objection
-              </h2>
-              <StatusBadge tone="info">₹100 Fee (Refunded If Upheld)</StatusBadge>
+      {section === 'objections' && (() => {
+        const keyQuestions = provisionalKeyView?.questions ?? [];
+        const qSearchTrim = keyQuestionSearch.trim();
+        const visibleKeyQuestions = keyQuestions.filter((q) => {
+          if (qSearchTrim) {
+            return String(q.questionNo) === qSearchTrim || String(q.questionNo).includes(qSearchTrim);
+          }
+          if (keyQuestionFilter === 'dropped') return q.isDropped;
+          if (keyQuestionFilter === '1-50') return q.questionNo >= 1 && q.questionNo <= 50;
+          if (keyQuestionFilter === '51-100') return q.questionNo >= 51 && q.questionNo <= 100;
+          if (keyQuestionFilter === '101-150') return q.questionNo >= 101 && q.questionNo <= 150;
+          return true;
+        });
+        const selectedKeyQ = keyQuestions.find((q) => q.questionNo === Number(objQuestionNo)) ?? null;
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div className="ph-grid ph-grid-2" style={{ alignItems: 'start' }}>
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h2 className="ph-h2" style={{ margin: 0 }}>
+                    <MessageSquareWarning size={17} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+                    Submit Answer Key Objection
+                  </h2>
+                  <StatusBadge tone="info">₹100 Fee (Refunded If Upheld)</StatusBadge>
+                </div>
+
+                {!allocData?.allocation ? (
+                  <EmptyState
+                    title="Seat Allocation Required"
+                    description="You can view your published provisional answer key and submit objections once a roll number and examination shift have been allotted to you."
+                  />
+                ) : !provisionalKeyView ? (
+                  <EmptyState
+                    title="Authoritative Exam Scope Unavailable"
+                    description="Your examination scope and provisional answer key status will appear once your answer sheet batch is registered."
+                  />
+                ) : (
+                  <>
+                    <div className="ph-panel-beige" style={{ marginBottom: '0.85rem', fontSize: '0.84rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <span>
+                          <strong>Roll Number:</strong>{' '}
+                          <span className="ph-mono">{provisionalKeyView.rollNumber ?? allocData.allocation.rollNumber}</span>
+                        </span>
+                        <span>
+                          <strong>Assigned Shift:</strong>{' '}
+                          <span className="ph-mono">{provisionalKeyView.shiftCode ?? allocData.allocation.centreShift.shiftCode}</span>
+                        </span>
+                        <span>
+                          <strong>Derived Exam Scope:</strong>{' '}
+                          <span className="ph-mono">{provisionalKeyView.examScope ?? 'Pending Ingestion'}</span>
+                        </span>
+                      </div>
+                      <div style={{ marginTop: '0.4rem', color: 'var(--color-text-muted)' }}>
+                        {provisionalKeyView.reason}
+                      </div>
+                    </div>
+
+                    {!provisionalKeyView.objectionEligible ? (
+                      <AlertBanner tone="info" title="Objection Submission Currently Unavailable">
+                        {provisionalKeyView.reason}
+                      </AlertBanner>
+                    ) : (
+                      <form onSubmit={(e) => void handleSubmitAndPayObjection(e)} style={{ display: 'grid', gap: '0.75rem' }}>
+                        <div className="ph-grid ph-grid-2" style={{ gap: '0.6rem' }}>
+                          <label className="ph-field">
+                            <span className="ph-label">Question No (1–150)</span>
+                            <input
+                              className="ph-input"
+                              type="number"
+                              min={1}
+                              max={150}
+                              value={objQuestionNo}
+                              onChange={(e) => setObjQuestionNo(Number(e.target.value))}
+                              required
+                            />
+                            {selectedKeyQ && (
+                              <span style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>
+                                Provisional Key:{' '}
+                                <strong>
+                                  {selectedKeyQ.isDropped ? 'Dropped (Full marks)' : selectedKeyQ.correctOptions.join(' / ')}
+                                </strong>
+                              </span>
+                            )}
+                          </label>
+                          <label className="ph-field">
+                            <span className="ph-label">Proposed Correct Answer</span>
+                            <select
+                              className="ph-select"
+                              value={objProposedAnswer}
+                              onChange={(e) => setObjProposedAnswer(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                            >
+                              <option value="A">Option A</option>
+                              <option value="B">Option B</option>
+                              <option value="C">Option C</option>
+                              <option value="D">Option D</option>
+                            </select>
+                          </label>
+                        </div>
+                        <label className="ph-field">
+                          <span className="ph-label">Supporting Explanation / Reference</span>
+                          <input
+                            className="ph-input"
+                            value={objRationale}
+                            onChange={(e) => setObjRationale(e.target.value)}
+                            placeholder="Provide standard textbook citation or calculation..."
+                            minLength={3}
+                            required
+                          />
+                        </label>
+                        <div>
+                          <LoadingButton
+                            type="submit"
+                            className="ph-btn ph-btn-primary ph-btn-sm"
+                            busy={busy}
+                            pendingLabel="Submitting & Paying..."
+                          >
+                            Submit Objection &amp; Pay ₹100
+                          </LoadingButton>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </section>
+
+              <section className="ph-card">
+                <h2 className="ph-h2">Your Objections &amp; Refund Status</h2>
+                {objections.length === 0 ? (
+                  <EmptyState
+                    title="No Objections Filed"
+                    description="Questions you challenge against the provisional answer key and their refund status will be tracked here."
+                  />
+                ) : (
+                  <div className="ph-table-wrap">
+                    <table className="ph-table">
+                      <thead>
+                        <tr>
+                          <th>Question</th>
+                          <th>Payment</th>
+                          <th>Review Status</th>
+                          <th>Refund / Note</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {objections.map((o) => (
+                          <tr key={o.id}>
+                            <td>
+                              <strong>Q{o.questionNo}</strong> ({o.scope} · {o.shiftCode}) → <span className="ph-mono">{o.proposedAnswer}</span>
+                            </td>
+                            <td>
+                              <StatusBadge tone={o.paymentStatus === 'REFUNDED' ? 'success' : o.paymentStatus === 'PAID' ? 'info' : 'warning'}>
+                                {o.paymentStatus} (₹{o.feeInr})
+                              </StatusBadge>
+                            </td>
+                            <td>
+                              <StatusBadge tone={o.status === 'UPHELD' || o.status === 'APPLIED_TO_KEY' ? 'success' : o.status === 'REJECTED' ? 'error' : 'neutral'}>
+                                {o.status.replace(/_/g, ' ')}
+                              </StatusBadge>
+                            </td>
+                            <td style={{ fontSize: '0.78rem' }}>
+                              {o.paymentStatus === 'UNPAID' ? (
+                                <LoadingButton
+                                  type="button"
+                                  className="ph-btn ph-btn-sm"
+                                  busy={busy}
+                                  pendingLabel="Paying..."
+                                  onClick={() => void handlePayExistingObjection(o.id)}
+                                >
+                                  Pay ₹100
+                                </LoadingButton>
+                              ) : o.refundGatewayId ? (
+                                <span className="ph-mono">Refunded: {o.refundGatewayId}</span>
+                              ) : (
+                                o.resolutionNote ?? 'Under panel review'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             </div>
 
-            {!allocData?.allocation ? (
-              <EmptyState
-                title="Seat Allocation Required"
-                description="You can submit answer key objections once a roll number and examination shift have been allotted to you."
-              />
-            ) : (
-              <form onSubmit={(e) => void handleSubmitAndPayObjection(e)} style={{ display: 'grid', gap: '0.75rem' }}>
-                <div className="ph-grid ph-grid-3" style={{ gap: '0.5rem' }}>
-                  <label className="ph-field">
-                    <span className="ph-label">Exam Scope</span>
-                    <input className="ph-input" value={objScope} onChange={(e) => setObjScope(e.target.value)} required />
-                  </label>
-                  <label className="ph-field">
-                    <span className="ph-label">Question No (1–150)</span>
+            {provisionalKeyView?.provisionalKeyAvailable && (
+              <section className="ph-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <h2 className="ph-h2" style={{ margin: 0 }}>
+                      Published Provisional Answer Key ({provisionalKeyView.examScope} · {provisionalKeyView.shiftCode})
+                    </h2>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                      Key v{provisionalKeyView.keyVersion} · Published {formatIst(provisionalKeyView.publishedAt)} · Select a question to prefill an objection
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <input
                       className="ph-input"
-                      type="number"
-                      min={1}
-                      max={150}
-                      value={objQuestionNo}
-                      onChange={(e) => setObjQuestionNo(Number(e.target.value))}
-                      required
+                      style={{ width: 120 }}
+                      value={keyQuestionSearch}
+                      onChange={(e) => setKeyQuestionSearch(e.target.value)}
+                      placeholder="Find Q#..."
+                      aria-label="Filter provisional key by question number"
                     />
-                  </label>
-                  <label className="ph-field">
-                    <span className="ph-label">Proposed Key</span>
                     <select
                       className="ph-select"
-                      value={objProposedAnswer}
-                      onChange={(e) => setObjProposedAnswer(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                      style={{ width: 150 }}
+                      value={keyQuestionFilter}
+                      onChange={(e) => setKeyQuestionFilter(e.target.value as typeof keyQuestionFilter)}
+                      aria-label="Select question range"
                     >
-                      <option value="A">Option A</option>
-                      <option value="B">Option B</option>
-                      <option value="C">Option C</option>
-                      <option value="D">Option D</option>
+                      <option value="1-50">Q1 – Q50</option>
+                      <option value="51-100">Q51 – Q100</option>
+                      <option value="101-150">Q101 – Q150</option>
+                      <option value="dropped">Dropped Questions</option>
+                      <option value="all">All 150 Questions</option>
                     </select>
-                  </label>
+                  </div>
                 </div>
-                <label className="ph-field">
-                  <span className="ph-label">Supporting Explanation / Reference</span>
-                  <input
-                    className="ph-input"
-                    value={objRationale}
-                    onChange={(e) => setObjRationale(e.target.value)}
-                    placeholder="Provide standard textbook citation or calculation..."
-                    minLength={3}
-                    required
-                  />
-                </label>
-                <div>
-                  <button type="submit" className="ph-btn ph-btn-primary ph-btn-sm" disabled={busy}>
-                    Submit Objection &amp; Pay ₹100
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
 
-          <section className="ph-card">
-            <h2 className="ph-h2">Your Objections &amp; Refund Status</h2>
-            {objections.length === 0 ? (
-              <EmptyState
-                title="No Objections Filed"
-                description="Questions you challenge against the provisional answer key and their refund status will be tracked here."
-              />
-            ) : (
-              <div className="ph-table-wrap">
-                <table className="ph-table">
-                  <thead>
-                    <tr>
-                      <th>Question</th>
-                      <th>Payment</th>
-                      <th>Review Status</th>
-                      <th>Refund / Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {objections.map((o) => (
-                      <tr key={o.id}>
-                        <td>
-                          <strong>Q{o.questionNo}</strong> ({o.shiftCode}) → <span className="ph-mono">{o.proposedAnswer}</span>
-                        </td>
-                        <td>
-                          <StatusBadge tone={o.paymentStatus === 'REFUNDED' ? 'success' : o.paymentStatus === 'PAID' ? 'info' : 'warning'}>
-                            {o.paymentStatus} (₹{o.feeInr})
-                          </StatusBadge>
-                        </td>
-                        <td>
-                          <StatusBadge tone={o.status === 'UPHELD' || o.status === 'APPLIED_TO_KEY' ? 'success' : o.status === 'REJECTED' ? 'error' : 'neutral'}>
-                            {o.status.replace(/_/g, ' ')}
-                          </StatusBadge>
-                        </td>
-                        <td style={{ fontSize: '0.78rem' }}>
-                          {o.paymentStatus === 'UNPAID' ? (
-                            <button type="button" className="ph-btn ph-btn-sm" disabled={busy} onClick={() => void handlePayExistingObjection(o.id)}>
-                              Pay ₹100
-                            </button>
-                          ) : o.refundGatewayId ? (
-                            <span className="ph-mono">Refunded: {o.refundGatewayId}</span>
-                          ) : (
-                            o.resolutionNote ?? 'Under panel review'
-                          )}
-                        </td>
-                      </tr>
+                {visibleKeyQuestions.length === 0 ? (
+                  <EmptyState title="No Matching Questions" description="No questions match the current filter in the published provisional key." />
+                ) : (
+                  <div className="ph-key-grid">
+                    {visibleKeyQuestions.map((q) => (
+                      <div key={q.questionNo} className={`ph-key-cell${q.isDropped ? ' dropped' : ''}`}>
+                        <div>
+                          <strong>Q{q.questionNo}</strong>:{' '}
+                          <span className="ph-mono">
+                            {q.isDropped ? 'DROPPED' : q.correctOptions.join(', ')}
+                          </span>
+                        </div>
+                        {provisionalKeyView.objectionEligible && !q.isDropped && (
+                          <button
+                            type="button"
+                            className="ph-btn ph-btn-sm"
+                            style={{ padding: '0.16rem 0.42rem', fontSize: '0.72rem' }}
+                            onClick={() => setObjQuestionNo(q.questionNo)}
+                          >
+                            Challenge
+                          </button>
+                        )}
+                      </div>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                )}
+              </section>
             )}
-          </section>
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {/* 7. NOTIFICATIONS */}
       {section === 'notifications' && (

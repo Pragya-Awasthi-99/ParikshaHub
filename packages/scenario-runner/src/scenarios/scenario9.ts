@@ -43,19 +43,7 @@ export async function runScenario9(ctx: ScenarioContext): Promise<ScenarioResult
       'x-correlation-id': ctx.correlationId,
     };
 
-    const cohort = await seedIsolatedAllocatedCohort({
-      appUrl: appBase,
-      examUrl: ctx.endpoints.examination,
-      testControlToken: ctx.testControlToken,
-      correlationId: ctx.correlationId,
-      tag,
-      countPerShift: 2,
-      shifts: ['SHIFT_1'],
-    });
-    const candA = cohort.allocated[0]!;
-    const candB = cohort.allocated[1]!;
-
-    // Register genuine candidate accounts in application-service so payment ledger + Candidate JWT work end-to-end
+    // Register genuine candidate accounts FIRST so their JWT candidateIds own the allocated roll numbers
     const [regA, regB] = await Promise.all([
       jsonFetch<{ candidate: { id: string }; token: string }>(`${appBase}/api/v1/auth/register`, {
         method: 'POST',
@@ -97,6 +85,19 @@ export async function runScenario9(ctx: ScenarioContext): Promise<ScenarioResult
     };
     const candAAppId = regA.body.candidate.id;
     const candBAppId = regB.body.candidate.id;
+
+    const cohort = await seedIsolatedAllocatedCohort({
+      appUrl: appBase,
+      examUrl: ctx.endpoints.examination,
+      testControlToken: ctx.testControlToken,
+      correlationId: ctx.correlationId,
+      tag,
+      countPerShift: 2,
+      shifts: ['SHIFT_1'],
+      candidateIds: [candAAppId, candBAppId],
+    });
+    const candA = cohort.allocated[0]!;
+    const candB = cohort.allocated[1]!;
 
     // Upload 2 OMR sheets so revising answer key from upheld objection genuinely re-scores them
     const batch = await jsonFetch<{ session: { id: string } }>(

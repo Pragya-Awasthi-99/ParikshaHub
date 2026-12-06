@@ -26,6 +26,7 @@ COPY services/result-service/package.json services/result-service/
 COPY services/notification-service/package.json services/notification-service/
 COPY services/simulators/package.json services/simulators/
 COPY apps/web/package.json apps/web/
+COPY apps/cloud-runtime/package.json apps/cloud-runtime/
 
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --offline --frozen-lockfile

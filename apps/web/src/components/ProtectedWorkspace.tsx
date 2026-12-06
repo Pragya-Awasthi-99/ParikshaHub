@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { useAuth, type PortalRole } from '../auth/AuthContext';
 import { DashboardLayout } from './DashboardLayout';
 import { PublicLayout } from './PublicLayout';
-import { LoadingState, RoleAccessGate } from './UiPrimitives';
+import { DelayedLoadingPanel } from './LoadingPrimitives';
+import { RoleAccessGate } from './UiPrimitives';
 
 /**
  * Enforces strict separation between PublicLayout (unauthenticated) and
@@ -26,7 +27,7 @@ export function ProtectedWorkspace({
   if (loading) {
     return (
       <PublicLayout title={title}>
-        <LoadingState label="Verifying signed-in session..." />
+        <DelayedLoadingPanel loading={true} label="Verifying signed-in session..." />
       </PublicLayout>
     );
   }
