@@ -3,9 +3,10 @@ import {
   createBaseApp,
   getCorrelationId,
   InjectableClock,
-  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
+  requireAuthRoles,
+  resolveRequestAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
@@ -17,6 +18,7 @@ export interface ResultAppDeps {
   readinessChecks: ReadinessCheck[];
   clock: InjectableClock;
   testControls: TestControlConfig;
+  jwtSecret?: string;
   resultService?: ResultProjectionService;
 }
 
@@ -43,6 +45,7 @@ function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Pro
 }
 
 export function buildResultApp(deps: ResultAppDeps) {
+  const jwtSecret = deps.jwtSecret ?? 'parikshahub-dev-jwt-secret-change-me';
   const app = createBaseApp({
     serviceName: 'result-service',
     logger: deps.logger,
@@ -61,18 +64,16 @@ export function buildResultApp(deps: ResultAppDeps) {
 
   if (deps.resultService) {
     const svc = deps.resultService;
+    const publisherAuth = requireAuthRoles(
+      ['CONTROLLER', 'EVALUATOR'],
+      jwtSecret,
+      deps.testControls,
+    );
 
     app.post(
       '/api/v1/results/publications/publish',
+      publisherAuth,
       asyncRoute(async (req, res) => {
-        const isController = req.header('x-admin-role')?.toUpperCase() === 'CONTROLLER';
-        if (
-          !isController &&
-          !isAuthorizedTestControl(req.header('x-test-control-token'), deps.testControls).allowed
-        ) {
-          res.status(403).json({ error: 'Publishing results requires CONTROLLER authorization' });
-          return;
-        }
         const parsed = publishSchema.safeParse(req.body ?? {});
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.message });
@@ -85,15 +86,8 @@ export function buildResultApp(deps: ResultAppDeps) {
 
     app.get(
       '/api/v1/results/publications',
+      publisherAuth,
       asyncRoute(async (req, res) => {
-        const isController = req.header('x-admin-role')?.toUpperCase() === 'CONTROLLER';
-        if (
-          !isController &&
-          !isAuthorizedTestControl(req.header('x-test-control-token'), deps.testControls).allowed
-        ) {
-          res.status(403).json({ error: 'Publication runs require CONTROLLER authorization' });
-          return;
-        }
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const items = await svc.listPublications(scope);
         res.json({ count: items.length, items });
@@ -103,11 +97,16 @@ export function buildResultApp(deps: ResultAppDeps) {
     app.get(
       '/api/v1/results/by-roll/:rollNumber',
       asyncRoute(async (req, res) => {
-        const requestingCandidateId = req.header('x-candidate-id');
-        const bypass = isAuthorizedTestControl(
-          req.header('x-test-control-token'),
-          deps.testControls,
-        ).allowed;
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (!auth.authenticated) {
+          res.status(401).json({ error: 'Authentication required to view candidate results' });
+          return;
+        }
+        const requestingCandidateId =
+          auth.via === 'jwt' ? auth.claims.candidateId : undefined;
+        const bypass =
+          auth.via === 'test-control' ||
+          (auth.via === 'jwt' && (auth.claims.role === 'CONTROLLER' || auth.claims.role === 'EVALUATOR'));
         const result = await svc.getCandidateResultByRoll(
           req.params.rollNumber!,
           requestingCandidateId,

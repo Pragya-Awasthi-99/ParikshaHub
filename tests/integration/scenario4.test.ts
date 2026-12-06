@@ -69,8 +69,8 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
     });
     expect(centreRes.status).toBe(201);
 
-    // 2. Full integrated candidate: register -> upload photo to S3 -> apply (waiver) -> Outbox -> exam_db
-    const candRes = await fetch(`${APP_URL}/api/v1/candidates`, {
+    // 2. Full integrated candidate: register via /auth/register (JWT) -> upload photo to S3 -> apply (waiver) -> Outbox -> exam_db
+    const candRes = await fetch(`${APP_URL}/api/v1/auth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -81,23 +81,49 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
         category: 'PWD',
         requiresGroundFloor: true,
         requiresScribe: false,
+        password: 'CandPassword@2026',
       }),
     });
     expect(candRes.status).toBe(201);
-    const cand = (await candRes.json()) as { id: string };
+    const candAuth = (await candRes.json()) as { token: string; candidate: { id: string } };
+    const cand = candAuth.candidate;
+
+    // Register a second candidate to verify genuine cross-candidate JWT isolation
+    const otherRes = await fetch(`${APP_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: `s4-other-${tag}@example.test`,
+        phone: '9800012346',
+        fullName: 'Other Candidate',
+        dob: '1999-05-01',
+        category: 'GENERAL',
+        password: 'OtherPassword@2026',
+      }),
+    });
+    expect(otherRes.status).toBe(201);
+    const otherAuth = (await otherRes.json()) as { token: string };
 
     const photoRes = await fetch(`${APP_URL}/api/v1/candidates/${cand.id}/photo`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${candAuth.token}`,
+      },
       body: JSON.stringify({ imageBase64: SAMPLE_PNG_BASE64 }),
     });
     expect(photoRes.status).toBe(200);
     const photoBody = (await photoRes.json()) as { photoKey: string };
     expect(photoBody.photoKey).toContain(cand.id);
 
-    // Verify Invariant 10 on photo endpoint
+    // Forged x-candidate-id header without JWT fails 401; wrong authenticated candidate fails 403
+    const forgedPhoto = await fetch(`${APP_URL}/api/v1/candidates/${cand.id}/photo`, {
+      headers: { 'x-candidate-id': cand.id },
+    });
+    expect(forgedPhoto.status).toBe(401);
+
     const wrongPhoto = await fetch(`${APP_URL}/api/v1/candidates/${cand.id}/photo`, {
-      headers: { 'x-candidate-id': randomUUID() },
+      headers: { authorization: `Bearer ${otherAuth.token}` },
     });
     expect(wrongPhoto.status).toBe(403);
 
@@ -218,29 +244,37 @@ describe('Scenario 4: Crash-resilient admit card generation (live stack + worker
     const regenBody = (await regenRes.json()) as { queuedCount: number };
     expect(regenBody.queuedCount).toBe(0);
 
-    // 8. Candidate secure download & Invariant 10 cross-candidate isolation
+    // 8. Candidate secure download & Invariant 10 cross-candidate isolation via signed JWT
+    const forgedDownload = await fetch(
+      `${EXAM_URL}/api/v1/examination/admit-cards/${app.id}/download`,
+      { headers: { 'x-candidate-id': cand.id } },
+    );
+    expect(forgedDownload.status).toBe(401);
+
     const wrongDownload = await fetch(
       `${EXAM_URL}/api/v1/examination/admit-cards/${app.id}/download`,
-      { headers: { 'x-candidate-id': randomUUID() } },
+      { headers: { authorization: `Bearer ${otherAuth.token}` } },
     );
     expect(wrongDownload.status).toBe(403);
 
     const cardStatusRes = await fetch(
       `${EXAM_URL}/api/v1/examination/admit-cards/by-application/${app.id}`,
-      { headers: { 'x-candidate-id': cand.id } },
+      { headers: { authorization: `Bearer ${candAuth.token}` } },
     );
     expect(cardStatusRes.status).toBe(200);
     const cardStatus = (await cardStatusRes.json()) as {
       status: string;
       qrToken: string;
+      qrVerifyUrl?: string;
       rollNumber: string;
       cardVersion: number;
     };
     expect(cardStatus.status).toBe('ISSUED');
+    expect(cardStatus.qrVerifyUrl).toContain(`/verify/${cardStatus.qrToken}`);
 
     const pdfRes = await fetch(
       `${EXAM_URL}/api/v1/examination/admit-cards/${app.id}/download`,
-      { headers: { 'x-candidate-id': cand.id } },
+      { headers: { authorization: `Bearer ${candAuth.token}` } },
     );
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get('content-type')).toContain('application/pdf');

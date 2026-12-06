@@ -61,12 +61,24 @@ export class AdmitCardService {
         `;
 
         if (pendingAllocations.length === 0) {
+          const activeAllocCount = await tx.seatAllocation.count({
+            where: { status: 'ACTIVE' },
+          });
+          if (activeAllocCount === 0) {
+            return {
+              batchRun: null,
+              queuedCount: 0,
+              noAllocations: true,
+              message: 'No active seat allocations exist yet. Run seat allocation first.',
+            };
+          }
           const latestBatch = await tx.admitCardBatchRun.findFirst({
             orderBy: { createdAt: 'desc' },
           });
           return {
             batchRun: latestBatch,
             queuedCount: 0,
+            noAllocations: false,
             message: 'All active seat allocations already have pending or issued admit cards.',
           };
         }
@@ -196,7 +208,7 @@ export class AdmitCardService {
       }
     }
 
-    const qrVerifyUrl = `${this.publicVerifyBaseUrl}/api/v1/examination/admit-cards/verify/${card.qrToken}`;
+    const qrVerifyUrl = `${this.publicVerifyBaseUrl.replace(/\/$/, '')}/verify/${card.qrToken}`;
     const { pdfBuffer, sha256 } = await generateAdmitCardPdf({
       rollNumber: card.rollNumber,
       applicationNumber: applicant.applicationNumber,
@@ -356,17 +368,53 @@ export class AdmitCardService {
       },
       orderBy: { cardVersion: 'desc' },
     });
-    if (activeCard) {
-      return activeCard;
-    }
-    const latest = await this.prisma.admitCard.findFirst({
-      where: { applicationId },
-      orderBy: { cardVersion: 'desc' },
-    });
+    const latest =
+      activeCard ??
+      (await this.prisma.admitCard.findFirst({
+        where: { applicationId },
+        orderBy: { cardVersion: 'desc' },
+      }));
     if (!latest) {
       throw new ExamDomainError(404, 'No admit card requested for this application yet');
     }
-    return latest;
+    return {
+      ...latest,
+      qrVerifyUrl: `${this.publicVerifyBaseUrl.replace(/\/$/, '')}/verify/${latest.qrToken}`,
+    };
+  }
+
+  async listAdmitCards(params: { search?: string; status?: string; page?: number; limit?: number }) {
+    const take = Math.min(Math.max(params.limit ?? 25, 1), 200);
+    const page = Math.max(params.page ?? 1, 1);
+    const skip = (page - 1) * take;
+    const cleanSearch = params.search?.trim();
+
+    const where: Prisma.AdmitCardWhereInput = {
+      ...(params.status ? { status: params.status } : {}),
+      ...(cleanSearch
+        ? { rollNumber: { contains: cleanSearch, mode: 'insensitive' } }
+        : {}),
+    };
+
+    const [totalCount, cards] = await Promise.all([
+      this.prisma.admitCard.count({ where }),
+      this.prisma.admitCard.findMany({
+        where,
+        orderBy: [{ rollNumber: 'asc' }, { cardVersion: 'desc' }],
+        skip,
+        take,
+      }),
+    ]);
+
+    return {
+      totalCount,
+      page,
+      limit: take,
+      items: cards.map((c) => ({
+        ...c,
+        qrVerifyUrl: `${this.publicVerifyBaseUrl.replace(/\/$/, '')}/verify/${c.qrToken}`,
+      })),
+    };
   }
 
   async getCandidateCardPdf(applicationId: string): Promise<{
@@ -416,6 +464,7 @@ export class AdmitCardService {
       },
     });
 
+    const now = await this.clock.now();
     const isValid = card.status === 'ISSUED' && allocation?.status === 'ACTIVE';
 
     // Strict Invariant 10: zero PII, zero photo, zero name/DOB/applicationNumber returned
@@ -426,6 +475,7 @@ export class AdmitCardService {
       rollNumber: card.rollNumber,
       centreCode: allocation?.centreShift.centre.code ?? null,
       shiftCode: allocation?.centreShift.shiftCode ?? null,
+      verifiedAt: now.toISOString(),
     };
   }
 }

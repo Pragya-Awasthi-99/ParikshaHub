@@ -7,7 +7,7 @@ import {
   type SheetIngestedPayload,
 } from '@parikshahub/shared';
 import { extractOmrFromSheetBytes } from './omr';
-import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
+import { Prisma, type PrismaClient } from '../node_modules/.prisma-client';
 
 export class EvalDomainError extends Error {
   constructor(
@@ -187,6 +187,8 @@ export class SheetIngestionService {
     ]);
 
     const ingestedCount = sheets.filter((s) => s.ingestionStatus === 'INGESTED').length;
+    const requiresReviewCount = sheets.filter((s) => s.ingestionStatus === 'REQUIRES_REVIEW').length;
+    const corruptCount = sheets.filter((s) => s.ingestionStatus === 'CORRUPT').length;
     const storedCount = records.filter((r) => r.outcome === 'STORED').length;
     const deduplicatedCount = records.length - storedCount;
 
@@ -196,11 +198,15 @@ export class SheetIngestionService {
       storedCount,
       deduplicatedCount,
       ingestedCount,
+      requiresReviewCount,
+      corruptCount,
       uploadedRollNumbers: records.map((r) => r.rollNumber),
       effectiveStatus:
-        storedCount > 0 && ingestedCount === storedCount && session.status === 'COMPLETED'
-          ? 'INGESTED'
-          : session.status,
+        requiresReviewCount > 0 && ingestedCount + requiresReviewCount === storedCount && session.status === 'COMPLETED'
+          ? 'REQUIRES_REVIEW'
+          : storedCount > 0 && ingestedCount === storedCount && session.status === 'COMPLETED'
+            ? 'INGESTED'
+            : session.status,
     };
   }
 
@@ -619,8 +625,28 @@ export class SheetIngestionService {
         return { outcome: 'ALREADY_INGESTED' as const };
       }
 
-      // Extract 150 OMR responses deterministically from PNG bubble grid (or SHA-256 fallback)
+      // Extract 150 OMR responses strictly from standardized ParikshaHubOMR=grid-v1 PNG pixels.
+      // Unsupported or unreadable images are NEVER guessed; they remain unscored in REQUIRES_REVIEW.
       const omrExtraction = extractOmrFromSheetBytes(imageBytes);
+      if (!omrExtraction.responses) {
+        await tx.answerSheet.update({
+          where: { id: row.id },
+          data: {
+            ingestionStatus: 'REQUIRES_REVIEW',
+            omrResponses: Prisma.JsonNull,
+            ingestedAt: null,
+          },
+        });
+
+        await tx.processedEvent.create({
+          data: {
+            eventId: params.eventId,
+            consumerName: 'evaluation-ingestion-worker',
+          },
+        });
+
+        return { outcome: 'REQUIRES_REVIEW' as const };
+      }
 
       await tx.answerSheet.update({
         where: { id: row.id },

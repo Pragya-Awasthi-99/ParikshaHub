@@ -1,0 +1,36 @@
+:root {
+  /* Institutional Primary Palette (Strict) */
+  --color-navy: #142D4E;
+  --color-navy-hover: #0F233D;
+  --color-blue: #2563EB;
+  --color-blue-hover: #1D4ED8;
+  --color-blue-soft: #EFF6FF;
+  --color-beige: #F5F0E6;
+  --color-page-bg: #FAF9F6;
+  --color-surface: #FFFFFF;
+  --color-border: #DDD8CF;
+  --color-border-strong: #C5BEB2;
+
+  /* Typography Colours */
+  --color-text: #0F172A;
+  --color-text-muted: #64748B;
+  --color-text-inverse: #FFFFFF;
+
+  /* Semantic Colours */
+  --color-success: #15803D;
+  --color-success-bg: #F0FDF4;
+  --color-warning: #FACC15;
+  --color-warning-text: #0F172A;
+  --color-warning-bg: #FEFCE8;
+  --color-error: #DC2626;
+  --color-error-bg: #FEF2F2;
+
+  /* Spacing & Radius */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 12px rgba(20, 45, 78, 0.08);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, monospace;
+}

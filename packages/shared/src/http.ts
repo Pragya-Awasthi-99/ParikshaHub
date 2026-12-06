@@ -28,7 +28,7 @@ export function createBaseApp(options: BaseAppOptions): Express {
   app.disable('x-powered-by');
 
   app.use(helmet());
-  app.use(cors());
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '2mb' }));
   app.use(correlationMiddleware);
   app.use(createHttpLogger(options.logger));

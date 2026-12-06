@@ -78,6 +78,7 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4001
       APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql://app_user:app_pass_dev@postgres:5432/app_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
@@ -121,6 +122,7 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4002
       EXAM_DATABASE_URL: ${EXAM_DATABASE_URL:-postgresql://exam_user:exam_pass_dev@postgres:5432/exam_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
@@ -190,6 +192,7 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4003
       EVAL_DATABASE_URL: ${EVAL_DATABASE_URL:-postgresql://eval_user:eval_pass_dev@postgres:5432/eval_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
@@ -257,6 +260,7 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4004
       RESULT_DATABASE_URL: ${RESULT_DATABASE_URL:-postgresql://result_user:result_pass_dev@postgres:5432/result_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}

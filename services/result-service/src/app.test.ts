@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { createLogger, InjectableClock } from '@parikshahub/shared';
+import { createLogger, InjectableClock, signAuthToken } from '@parikshahub/shared';
 import { buildResultApp } from './app';
 import { ResultDomainError, type ResultProjectionService } from './result-service';
 
@@ -23,8 +23,9 @@ describe('result-service foundation & publication guard', () => {
     expect(info.body.status).toBe('scenario-10-ready');
   });
 
-  it('requires CONTROLLER auth to publish and blocks unpublished candidate result access', async () => {
+  it('requires genuine CONTROLLER JWT to publish and blocks unauthenticated or unpublished reads', async () => {
     const logger = createLogger('result-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
     const mockSvc = {
       publishResultRun: vi.fn().mockResolvedValue({ id: 'pub-1', status: 'PUBLISHED' }),
       getCandidateResultByRoll: vi
@@ -37,25 +38,42 @@ describe('result-service foundation & publication guard', () => {
       logger,
       clock: new InjectableClock('system'),
       testControls: { enableTestControls: true, testControlToken: 'tok-1' },
+      jwtSecret,
       readinessChecks: [{ name: 'db', check: async () => true }],
       resultService: mockSvc,
     });
 
-    const forbiddenPub = await request(app)
-      .post('/api/v1/results/publications/publish')
-      .send({ scope: 'GLOBAL' });
-    expect(forbiddenPub.status).toBe(403);
-
-    const unpublishedRead = await request(app).get('/api/v1/results/by-roll/R1');
-    expect(unpublishedRead.status).toBe(403);
-
-    const controllerPub = await request(app)
+    const forgedPub = await request(app)
       .post('/api/v1/results/publications/publish')
       .set('x-admin-role', 'CONTROLLER')
       .send({ scope: 'GLOBAL' });
+    expect(forgedPub.status).toBe(401);
+
+    const unauthRead = await request(app).get('/api/v1/results/by-roll/R1');
+    expect(unauthRead.status).toBe(401);
+
+    const candToken = signAuthToken(
+      { sub: 'c1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C', candidateId: 'c1' },
+      jwtSecret,
+    );
+    const unpublishedRead = await request(app)
+      .get('/api/v1/results/by-roll/R1')
+      .set('authorization', `Bearer ${candToken}`);
+    expect(unpublishedRead.status).toBe(403);
+
+    const ctrlToken = signAuthToken(
+      { sub: 's1', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+    const controllerPub = await request(app)
+      .post('/api/v1/results/publications/publish')
+      .set('authorization', `Bearer ${ctrlToken}`)
+      .send({ scope: 'GLOBAL' });
     expect(controllerPub.status).toBe(200);
 
-    const publishedRead = await request(app).get('/api/v1/results/by-roll/R1');
+    const publishedRead = await request(app)
+      .get('/api/v1/results/by-roll/R1')
+      .set('authorization', `Bearer ${candToken}`);
     expect(publishedRead.status).toBe(200);
     expect(publishedRead.body.published).toBe(true);
   });

@@ -68,6 +68,7 @@ async function main() {
     logger,
     clock,
     resultService,
+    jwtSecret: config.AUTH_JWT_SECRET,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

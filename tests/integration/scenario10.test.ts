@@ -114,12 +114,12 @@ async function waitForAllIngested(centreCode: string, expected: number) {
   throw new Error(`Timed out waiting for sheets ingested at ${centreCode}`);
 }
 
-async function waitForNormVersion(scope: string, version: number) {
+async function waitForNormVersion(scope: string, version: number, authToken: string) {
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
     const res = await fetch(
       `${EVAL_URL}/api/v1/evaluation/normalisation/runs?scope=${encodeURIComponent(scope)}`,
-      { headers: { 'x-admin-role': 'CONTROLLER' } },
+      { headers: { authorization: `Bearer ${authToken}` } },
     );
     if (res.status === 200) {
       const body = (await res.json()) as { items: Array<{ version: number; stage: string }> };
@@ -131,12 +131,12 @@ async function waitForNormVersion(scope: string, version: number) {
   throw new Error(`Timed out waiting for NormalisationRun v${version} in ${scope}`);
 }
 
-async function waitForResultStaged(scope: string, normVersion: number) {
+async function waitForResultStaged(scope: string, normVersion: number, authToken: string) {
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
     const res = await fetch(
       `${RESULT_URL}/api/v1/results/publications?scope=${encodeURIComponent(scope)}`,
-      { headers: { 'x-admin-role': 'CONTROLLER' } },
+      { headers: { authorization: `Bearer ${authToken}` } },
     );
     if (res.status === 200) {
       const body = (await res.json()) as {
@@ -159,6 +159,22 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     const dist3 = `Z7-${tag}`;
     const c1Code = `C10A-${tag}`;
     const c2Code = `C10B-${tag}`;
+
+    // 0. Authenticate Controller via /api/v1/auth/login to get genuine JWT
+    const loginRes = await fetch(`${APP_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'controller@parikshahub.test',
+        password: 'Controller@2026',
+      }),
+    });
+    expect(loginRes.status).toBe(200);
+    const ctrlAuth = (await loginRes.json()) as { token: string };
+    const ctrlHeaders = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${ctrlAuth.token}`,
+    };
 
     // 1. Provision two isolated centres in distinct shifts (SHIFT_1 in dist1, SHIFT_2 in dist2)
     const [c1Res, c2Res] = await Promise.all([
@@ -186,9 +202,9 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     expect(c1Res.status).toBe(201);
     expect(c2Res.status).toBe(201);
 
-    // 2. Register 1 real integrated candidate (SHIFT_1 pref dist1) + seed 3 others (1 more in SHIFT_1, 2 in SHIFT_2)
+    // 2. Register 1 real integrated candidate via /auth/register + another peer for auth isolation
     const dobReal = '1997-04-12';
-    const candRes = await fetch(`${APP_URL}/api/v1/candidates`, {
+    const candRes = await fetch(`${APP_URL}/api/v1/auth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -197,10 +213,27 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
         fullName: 'Aarav Scenario Ten',
         dob: dobReal,
         category: 'SC',
+        password: 'S10Password@2026',
       }),
     });
     expect(candRes.status).toBe(201);
-    const realCand = (await candRes.json()) as { id: string };
+    const realCandAuth = (await candRes.json()) as { token: string; candidate: { id: string } };
+    const realCand = realCandAuth.candidate;
+
+    const otherCandRes = await fetch(`${APP_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: `s10-other-${tag.toLowerCase()}@example.test`,
+        phone: '9800010109',
+        fullName: 'Other S10 Candidate',
+        dob: '1997-09-09',
+        category: 'GENERAL',
+        password: 'S10OtherPassword@2026',
+      }),
+    });
+    expect(otherCandRes.status).toBe(201);
+    const otherCandAuth = (await otherCandRes.json()) as { token: string };
 
     const appRes = await fetch(`${APP_URL}/api/v1/applications`, {
       method: 'POST',
@@ -356,37 +389,43 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     const [pk1, pk2] = await Promise.all([
       fetch(`${EVAL_URL}/api/v1/evaluation/answer-keys`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+        headers: ctrlHeaders,
         body: JSON.stringify({ scope, shiftCode: 'SHIFT_1', stage: 'PROVISIONAL', questions: provKeyQuestions }),
       }),
       fetch(`${EVAL_URL}/api/v1/evaluation/answer-keys`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+        headers: ctrlHeaders,
         body: JSON.stringify({ scope, shiftCode: 'SHIFT_2', stage: 'PROVISIONAL', questions: provKeyQuestions }),
       }),
     ]);
     expect(pk1.status).toBe(201);
     expect(pk2.status).toBe(201);
 
-    const normV1 = await waitForNormVersion(scope, 1);
+    const normV1 = await waitForNormVersion(scope, 1, ctrlAuth.token);
     expect(normV1.stage).toBe('PROVISIONAL');
-    await waitForResultStaged(scope, 1);
+    await waitForResultStaged(scope, 1, ctrlAuth.token);
 
     // 5. Unpublished isolation checks:
-    // - Admin preview denied without CONTROLLER header
-    const noRolePreview = await fetch(
+    const forgedRolePreview = await fetch(
       `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}`,
+      { headers: { 'x-admin-role': 'CONTROLLER' } },
     );
-    expect(noRolePreview.status).toBe(403);
-    // - Candidate result lookup denied (403) while unpublished
+    expect(forgedRolePreview.status).toBe(401);
+
+    const candRolePreview = await fetch(
+      `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}`,
+      { headers: { authorization: `Bearer ${realCandAuth.token}` } },
+    );
+    expect(candRolePreview.status).toBe(403);
+
     const unpubCand = await fetch(`${RESULT_URL}/api/v1/results/by-roll/${realRoll}`, {
-      headers: { 'x-candidate-id': realCand.id },
+      headers: { authorization: `Bearer ${realCandAuth.token}` },
     });
     expect(unpubCand.status).toBe(403);
-    // - Publishing PROVISIONAL results blocked (409)
+
     const pubProv = await fetch(`${RESULT_URL}/api/v1/results/publications/publish`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      headers: ctrlHeaders,
       body: JSON.stringify({ scope }),
     });
     expect(pubProv.status).toBe(409);
@@ -400,7 +439,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     ];
     const rk1 = await fetch(`${EVAL_URL}/api/v1/evaluation/answer-keys/revise`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      headers: ctrlHeaders,
       body: JSON.stringify({
         scope,
         shiftCode: 'SHIFT_1',
@@ -413,7 +452,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     // Explicitly try normalisation while SHIFT_2 is still PROVISIONAL -> 409 conflict!
     const mixedNormAttempt = await fetch(`${EVAL_URL}/api/v1/evaluation/normalisation/run`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      headers: ctrlHeaders,
       body: JSON.stringify({ scope }),
     });
     expect(mixedNormAttempt.status).toBe(409);
@@ -427,7 +466,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     ];
     const rk2 = await fetch(`${EVAL_URL}/api/v1/evaluation/answer-keys/revise`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      headers: ctrlHeaders,
       body: JSON.stringify({
         scope,
         shiftCode: 'SHIFT_2',
@@ -437,9 +476,9 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     });
     expect(rk2.status).toBe(201);
 
-    const normV2 = await waitForNormVersion(scope, 2);
+    const normV2 = await waitForNormVersion(scope, 2, ctrlAuth.token);
     expect(normV2.stage).toBe('REVISED');
-    await waitForResultStaged(scope, 2);
+    await waitForResultStaged(scope, 2, ctrlAuth.token);
 
     // 8. Independent oracle comparison against admin merit preview v1 & v2
     const applyChanges = (
@@ -475,7 +514,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     // Check previous version v1 is preserved unchanged
     const previewV1Res = await fetch(
       `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=1`,
-      { headers: { 'x-admin-role': 'CONTROLLER' } },
+      { headers: ctrlHeaders },
     );
     expect(previewV1Res.status).toBe(200);
     const previewV1 = (await previewV1Res.json()) as {
@@ -488,7 +527,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     // Check revised version v2 matches independent oracle
     const previewV2Res = await fetch(
       `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=2`,
-      { headers: { 'x-admin-role': 'CONTROLLER' } },
+      { headers: ctrlHeaders },
     );
     expect(previewV2Res.status).toBe(200);
     const previewV2 = (await previewV2Res.json()) as {
@@ -510,7 +549,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     // Verify per-question explanations on realRoll
     const diffRes = await fetch(
       `${EVAL_URL}/api/v1/evaluation/admin/sheets/${realRoll}/score-diff`,
-      { headers: { 'x-admin-role': 'CONTROLLER' } },
+      { headers: ctrlHeaders },
     );
     expect(diffRes.status).toBe(200);
     const diff = (await diffRes.json()) as {
@@ -525,21 +564,26 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     expect(diff.changedQuestions.map((c) => c.deltaMarks)).toEqual([-1.25, 1.25, 1.25, 1]);
     expect(diff.rawDelta).toBe(2.25);
 
-    // 9. Publish final revised result -> candidate access allowed ONLY for owner
+    // 9. Publish final revised result -> candidate access allowed ONLY for owner JWT
     const pubRes = await fetch(`${RESULT_URL}/api/v1/results/publications/publish`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-role': 'CONTROLLER' },
+      headers: ctrlHeaders,
       body: JSON.stringify({ scope }),
     });
     expect(pubRes.status).toBe(200);
 
+    const forgedCandRes = await fetch(`${RESULT_URL}/api/v1/results/by-roll/${realRoll}`, {
+      headers: { 'x-candidate-id': realCand.id },
+    });
+    expect(forgedCandRes.status).toBe(401);
+
     const wrongCandRes = await fetch(`${RESULT_URL}/api/v1/results/by-roll/${realRoll}`, {
-      headers: { 'x-candidate-id': randomUUID() },
+      headers: { authorization: `Bearer ${otherCandAuth.token}` },
     });
     expect(wrongCandRes.status).toBe(403);
 
     const ownerCandRes = await fetch(`${RESULT_URL}/api/v1/results/by-roll/${realRoll}`, {
-      headers: { 'x-candidate-id': realCand.id },
+      headers: { authorization: `Bearer ${realCandAuth.token}` },
     });
     expect(ownerCandRes.status).toBe(200);
     const ownerBody = (await ownerCandRes.json()) as {

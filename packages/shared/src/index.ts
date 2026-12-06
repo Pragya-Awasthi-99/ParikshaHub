@@ -1,3 +1,4 @@
+export * from './auth';
 export * from './clock';
 export * from './correlation';
 export * from './env';

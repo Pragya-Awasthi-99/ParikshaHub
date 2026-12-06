@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { createLogger, InjectableClock } from '@parikshahub/shared';
+import { createLogger, InjectableClock, signAuthToken } from '@parikshahub/shared';
 import { buildEvaluationApp } from './app';
 import {
   EvalDomainError,
@@ -139,8 +139,9 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
     expect(missingChunks.body.details.missingChunkIndices).toEqual([1, 2]);
   });
 
-  it('blocks unpublished admin previews without CONTROLLER role', async () => {
+  it('blocks unpublished admin previews without genuine CONTROLLER JWT', async () => {
     const logger = createLogger('evaluation-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
     const mockScoring = {
       getAdminMeritPreview: vi.fn().mockResolvedValue({ previewOnly: true, published: false, items: [] }),
     };
@@ -148,16 +149,32 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
       logger,
       clock: new InjectableClock('system'),
       testControls: { enableTestControls: false },
+      jwtSecret,
       readinessChecks: [{ name: 'db', check: async () => true }],
       scoringService: mockScoring as never,
     });
 
-    const unauth = await request(app).get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL');
-    expect(unauth.status).toBe(403);
-
-    const auth = await request(app)
+    const forged = await request(app)
       .get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL')
       .set('x-admin-role', 'CONTROLLER');
+    expect(forged.status).toBe(401);
+
+    const candToken = signAuthToken(
+      { sub: 'c1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C', candidateId: 'c1' },
+      jwtSecret,
+    );
+    const wrongRole = await request(app)
+      .get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL')
+      .set('authorization', `Bearer ${candToken}`);
+    expect(wrongRole.status).toBe(403);
+
+    const ctrlToken = signAuthToken(
+      { sub: 's1', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+    const auth = await request(app)
+      .get('/api/v1/evaluation/admin/merit-preview?scope=GLOBAL')
+      .set('authorization', `Bearer ${ctrlToken}`);
     expect(auth.status).toBe(200);
     expect(auth.body.published).toBe(false);
     expect(auth.body.previewOnly).toBe(true);

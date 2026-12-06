@@ -52,11 +52,24 @@ model Candidate {
   requiresGroundFloor Boolean      @default(false) @map("requires_ground_floor")
   requiresScribe      Boolean      @default(false) @map("requires_scribe")
   photoKey            String?      @map("photo_key")
+  passwordHash        String?      @map("password_hash")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
   application         Application?
 
   @@map("candidates")
+}
+
+model StaffAccount {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  fullName     String   @map("full_name")
+  role         String
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("staff_accounts")
 }
 
 model Application {

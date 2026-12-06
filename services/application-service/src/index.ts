@@ -13,6 +13,7 @@ import {
   registerGracefulShutdown,
 } from '@parikshahub/shared';
 import { buildApplicationApp } from './app';
+import { AuthService } from './auth-service';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
 import { HttpPaymentGatewayClient } from './gateway';
@@ -54,10 +55,15 @@ async function main() {
     },
   );
 
+  const authService = new AuthService(prisma, logger, config.AUTH_JWT_SECRET);
+  await authService.ensureSyntheticDemoAccounts();
+
   const app = buildApplicationApp({
     logger,
     clock,
     paymentService,
+    authService,
+    jwtSecret: config.AUTH_JWT_SECRET,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

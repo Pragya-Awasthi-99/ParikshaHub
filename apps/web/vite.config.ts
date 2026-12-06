@@ -6,6 +6,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/api/v1/auth': 'http://localhost:4001',
       '/api/v1/applications': 'http://localhost:4001',
       '/api/v1/candidates': 'http://localhost:4001',
       '/api/v1/payments': 'http://localhost:4001',

@@ -3,9 +3,9 @@ import {
   createBaseApp,
   getCorrelationId,
   InjectableClock,
-  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
+  requireAuthRoles,
   requireTestControlAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
@@ -19,6 +19,7 @@ export interface EvaluationAppDeps {
   readinessChecks: ReadinessCheck[];
   clock: InjectableClock;
   testControls: TestControlConfig;
+  jwtSecret?: string;
   ingestionService?: SheetIngestionService;
   scoringService?: ScoringAndNormalisationService;
 }
@@ -80,22 +81,6 @@ const reviseAnswerKeySchema = z.object({
     .max(150),
 });
 
-function requireControllerOrTestAuth(testControls: TestControlConfig) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const isController = req.header('x-admin-role')?.toUpperCase() === 'CONTROLLER';
-    if (
-      isController ||
-      isAuthorizedTestControl(req.header('x-test-control-token'), testControls).allowed
-    ) {
-      next();
-      return;
-    }
-    res.status(403).json({
-      error: 'Unpublished evaluation data is restricted to CONTROLLER preview access',
-    });
-  };
-}
-
 function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
   return (req: Request, res: Response, next: NextFunction) => {
     void fn(req, res, next).catch((err) => {
@@ -113,6 +98,7 @@ function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Pro
 }
 
 export function buildEvaluationApp(deps: EvaluationAppDeps) {
+  const jwtSecret = deps.jwtSecret ?? 'parikshahub-dev-jwt-secret-change-me';
   const app = createBaseApp({
     serviceName: 'evaluation-service',
     logger: deps.logger,
@@ -246,12 +232,27 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
   if (deps.scoringService) {
     const scoring = deps.scoringService;
-    const controllerAuth = requireControllerOrTestAuth(deps.testControls);
+    const evalAuth = requireAuthRoles(['CONTROLLER', 'EVALUATOR'], jwtSecret, deps.testControls);
+    const staffOverviewAuth = requireAuthRoles(
+      ['CONTROLLER', 'EVALUATOR', 'SCANNING_OPERATOR'],
+      jwtSecret,
+      deps.testControls,
+    );
     const internalAuth = requireTestControlAuth(deps.testControls);
+
+    app.get(
+      '/api/v1/evaluation/overview',
+      staffOverviewAuth,
+      asyncRoute(async (req, res) => {
+        const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+        const overview = await scoring.getEvaluationOverview(scope);
+        res.json(overview);
+      }),
+    );
 
     app.post(
       '/api/v1/evaluation/answer-keys',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const parsed = createAnswerKeySchema.safeParse(req.body);
         if (!parsed.success) {
@@ -265,7 +266,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.post(
       '/api/v1/evaluation/answer-keys/revise',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const parsed = reviseAnswerKeySchema.safeParse(req.body);
         if (!parsed.success) {
@@ -279,7 +280,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.get(
       '/api/v1/evaluation/answer-keys',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const shiftCode = typeof req.query.shiftCode === 'string' ? req.query.shiftCode : undefined;
@@ -290,7 +291,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.get(
       '/api/v1/evaluation/scoring-jobs',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const items = await scoring.listScoringJobs(scope);
@@ -300,7 +301,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.post(
       '/api/v1/evaluation/normalisation/run',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const scope = typeof req.body?.scope === 'string' ? req.body.scope : undefined;
         const run = await scoring.runNormalisation(scope, getCorrelationId() ?? 'unknown');
@@ -310,7 +311,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.get(
       '/api/v1/evaluation/normalisation/runs',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const items = await scoring.listNormalisationRuns(scope);
@@ -320,7 +321,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.get(
       '/api/v1/evaluation/admin/merit-preview',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const scope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
         const version = req.query.version ? Number(req.query.version) : undefined;
@@ -331,7 +332,7 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
 
     app.get(
       '/api/v1/evaluation/admin/sheets/:rollNumber/score-diff',
-      controllerAuth,
+      evalAuth,
       asyncRoute(async (req, res) => {
         const fromV = req.query.fromVersion ? Number(req.query.fromVersion) : undefined;
         const toV = req.query.toVersion ? Number(req.query.toVersion) : undefined;

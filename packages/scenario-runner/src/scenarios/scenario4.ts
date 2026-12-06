@@ -49,23 +49,49 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
       }),
     });
 
-    // 1. Register candidate + upload photo to S3 + submit waiver application
-    const cand = await jsonFetch<{ id: string }>(`${appBase}/api/v1/candidates`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
-      body: JSON.stringify({
-        email: `s4-${ctx.seed}-${tag}@example.test`,
-        phone: '9800004444',
-        fullName: 'Vikram Admit Card',
-        dob: '1998-09-12',
-        category: 'SC',
-      }),
-    });
+    // 1. Register candidate via /auth/register + upload photo to S3 + submit waiver application
+    const candAuth = await jsonFetch<{ token: string; candidate: { id: string } }>(
+      `${appBase}/api/v1/auth/register`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
+        body: JSON.stringify({
+          email: `s4-${ctx.seed}-${tag}@example.test`,
+          phone: '9800004444',
+          fullName: 'Vikram Admit Card',
+          dob: '1998-09-12',
+          category: 'SC',
+          password: 'RunnerS4Password@2026',
+        }),
+      },
+    );
+    const cand = { status: candAuth.status, body: candAuth.body.candidate };
+
+    const otherAuth = await jsonFetch<{ token: string }>(
+      `${appBase}/api/v1/auth/register`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
+        body: JSON.stringify({
+          email: `s4-other-${ctx.seed}-${tag}@example.test`,
+          phone: '9800004445',
+          fullName: 'Other Runner S4',
+          dob: '1998-09-13',
+          category: 'GENERAL',
+          password: 'RunnerOther@2026',
+        }),
+      },
+    );
+
     const photo = await jsonFetch<{ photoKey: string }>(
       `${appBase}/api/v1/candidates/${cand.body.id}/photo`,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-correlation-id': ctx.correlationId },
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${candAuth.body.token}`,
+          'x-correlation-id': ctx.correlationId,
+        },
         body: JSON.stringify({ imageBase64: SAMPLE_PNG_BASE64 }),
       },
     );
@@ -188,17 +214,17 @@ export async function runScenario4(ctx: ScenarioContext): Promise<ScenarioResult
     // 6. Verify candidate PDF download & non-PII public QR
     const statusRes = await jsonFetch<{ qrToken: string; rollNumber: string; status: string }>(
       `${examBase}/api/v1/examination/admit-cards/by-application/${app.body.id}`,
-      { headers: { 'x-candidate-id': cand.body.id } },
+      { headers: { authorization: `Bearer ${candAuth.body.token}` } },
     );
     const pdfRes = await fetch(
       `${examBase}/api/v1/examination/admit-cards/${app.body.id}/download`,
-      { headers: { 'x-candidate-id': cand.body.id } },
+      { headers: { authorization: `Bearer ${candAuth.body.token}` } },
     );
     const pdfMagic = Buffer.from(await pdfRes.arrayBuffer()).subarray(0, 5).toString('utf8');
 
     const forbiddenRes = await fetch(
       `${examBase}/api/v1/examination/admit-cards/${app.body.id}/download`,
-      { headers: { 'x-candidate-id': randomUUID() } },
+      { headers: { authorization: `Bearer ${otherAuth.body.token}` } },
     );
 
     const qrRes = await jsonFetch<Record<string, unknown>>(

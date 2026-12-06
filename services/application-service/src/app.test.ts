@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { createLogger, InjectableClock } from '@parikshahub/shared';
+import { createLogger, InjectableClock, signAuthToken } from '@parikshahub/shared';
 import { buildApplicationApp } from './app';
 import { detectImageMime, isFeeWaiverEligible } from './payment-service';
 
@@ -20,7 +20,46 @@ describe('application-service foundation and fee rules', () => {
 
     const info = await request(app).get('/api/v1/applications/info');
     expect(info.status).toBe(200);
-    expect(info.body.status).toBe('scenario-1-ready');
+    expect(info.body.status).toBe('integrated-auth-ready');
+  });
+
+  it('requires genuine CONTROLLER JWT on summary and rejects forged headers', async () => {
+    const logger = createLogger('application-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const app = buildApplicationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      paymentService: {
+        getDashboardSummary: async () => ({ totalCandidates: 4, confirmedApplications: 3 }),
+      } as never,
+    });
+
+    const forged = await request(app)
+      .get('/api/v1/applications/summary')
+      .set('x-admin-role', 'CONTROLLER');
+    expect(forged.status).toBe(401);
+
+    const candToken = signAuthToken(
+      { sub: 'c1', email: 'c@t.test', role: 'CANDIDATE', fullName: 'C', candidateId: 'c1' },
+      jwtSecret,
+    );
+    const forbidden = await request(app)
+      .get('/api/v1/applications/summary')
+      .set('authorization', `Bearer ${candToken}`);
+    expect(forbidden.status).toBe(403);
+
+    const ctrlToken = signAuthToken(
+      { sub: 's1', email: 'ctrl@t.test', role: 'CONTROLLER', fullName: 'Ctrl' },
+      jwtSecret,
+    );
+    const ok = await request(app)
+      .get('/api/v1/applications/summary')
+      .set('authorization', `Bearer ${ctrlToken}`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.totalCandidates).toBe(4);
   });
 
   it('determines fee waiver eligibility strictly by category', () => {

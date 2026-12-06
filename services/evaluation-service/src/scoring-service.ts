@@ -400,13 +400,22 @@ export class ScoringAndNormalisationService {
 
       const notIngested = sheets.filter((s) => s.ingestionStatus !== 'INGESTED');
       if (notIngested.length > 0) {
-        throw new EvalDomainError(409, 'Cannot normalise while sheets remain un-ingested or corrupt', {
-          pendingCount: notIngested.length,
-          sampleRolls: notIngested.slice(0, 5).map((s) => ({
-            rollNumber: s.rollNumber,
-            ingestionStatus: s.ingestionStatus,
-          })),
-        });
+        const requiresReviewCount = notIngested.filter((s) => s.ingestionStatus === 'REQUIRES_REVIEW').length;
+        const corruptCount = notIngested.filter((s) => s.ingestionStatus === 'CORRUPT').length;
+        const pendingCount = notIngested.length - requiresReviewCount - corruptCount;
+        throw new EvalDomainError(
+          409,
+          `Completeness check failed: ${notIngested.length} sheet(s) are not ready for normalisation (requiresReview=${requiresReviewCount}, corrupt=${corruptCount}, pending=${pendingCount})`,
+          {
+            requiresReviewCount,
+            corruptCount,
+            pendingCount,
+            sampleRolls: notIngested.slice(0, 5).map((s) => ({
+              rollNumber: s.rollNumber,
+              ingestionStatus: s.ingestionStatus,
+            })),
+          },
+        );
       }
 
       const activeShifts = [...new Set(sheets.map((s) => s.shiftCode))].sort();
@@ -791,5 +800,52 @@ export class ScoringAndNormalisationService {
     );
 
     return { run, items };
+  }
+
+  async getEvaluationOverview(rawScope?: string) {
+    const scope = rawScope ? normalizeScope(rawScope) : undefined;
+    const sheetWhere = scope ? { examScope: scope } : undefined;
+    const keyWhere = scope ? { scope } : undefined;
+
+    const [
+      totalBatches,
+      totalSheets,
+      ingestedSheets,
+      requiresReviewSheets,
+      corruptSheets,
+      uploadedSheets,
+      answerKeysCount,
+      scoringJobsCount,
+      completedJobsCount,
+      latestNormRun,
+    ] = await Promise.all([
+      this.prisma.uploadBatchSession.count({ where: keyWhere ? { examScope: scope } : undefined }),
+      this.prisma.answerSheet.count({ where: sheetWhere }),
+      this.prisma.answerSheet.count({ where: { ...sheetWhere, ingestionStatus: 'INGESTED' } }),
+      this.prisma.answerSheet.count({ where: { ...sheetWhere, ingestionStatus: 'REQUIRES_REVIEW' } }),
+      this.prisma.answerSheet.count({ where: { ...sheetWhere, ingestionStatus: 'CORRUPT' } }),
+      this.prisma.answerSheet.count({ where: { ...sheetWhere, ingestionStatus: 'UPLOADED' } }),
+      this.prisma.answerKey.count({ where: keyWhere }),
+      this.prisma.scoringJob.count({ where: keyWhere }),
+      this.prisma.scoringJob.count({ where: { ...keyWhere, status: 'COMPLETED' } }),
+      this.prisma.normalisationRun.findFirst({
+        where: keyWhere,
+        orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
+      }),
+    ]);
+
+    return {
+      scope: scope ?? 'ALL',
+      totalBatches,
+      totalSheets,
+      ingestedSheets,
+      requiresReviewSheets,
+      corruptSheets,
+      uploadedSheets,
+      answerKeysCount,
+      scoringJobsCount,
+      completedJobsCount,
+      latestNormalisationRun: latestNormRun,
+    };
   }
 }

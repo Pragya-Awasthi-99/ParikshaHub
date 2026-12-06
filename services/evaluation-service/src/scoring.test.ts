@@ -229,5 +229,11 @@ describe('Scenario 10 scoring, OMR grid, normalisation, and merit tie-breaking',
     const extracted = extractOmrFromSheetBytes(png);
     expect(extracted.method).toBe('png-bubble-grid-v1');
     expect(extracted.responses).toEqual(expected);
+
+    // Unsupported/non-grid PNG must never invent synthetic answers
+    const arbitraryPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1]);
+    const unsupported = extractOmrFromSheetBytes(arbitraryPng);
+    expect(unsupported.method).toBe('unsupported-unreadable');
+    expect(unsupported.responses).toBeNull();
   });
 });

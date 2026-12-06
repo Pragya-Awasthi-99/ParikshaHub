@@ -1,15 +1,19 @@
 import {
+  assertJwtCandidateAccess,
   attachNotFoundAndErrorHandlers,
   createBaseApp,
   getCorrelationId,
   InjectableClock,
-  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
+  requireAuthRoles,
+  resolveRequestAuth,
+  SESSION_COOKIE_NAME,
   type TestControlConfig,
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
+import { type AuthService, DEMO_ACCOUNTS_METADATA } from './auth-service';
 import { ApplicationPaymentService, DomainError } from './payment-service';
 
 export interface ApplicationAppDeps {
@@ -17,8 +21,26 @@ export interface ApplicationAppDeps {
   readinessChecks: ReadinessCheck[];
   clock: InjectableClock;
   testControls: TestControlConfig;
+  jwtSecret?: string;
   paymentService?: ApplicationPaymentService;
+  authService?: AuthService;
 }
+
+const registerAuthSchema = z.object({
+  email: z.string().email(),
+  phone: z.string().min(8).max(20),
+  fullName: z.string().min(2).max(120),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  category: z.enum(['GENERAL', 'OBC', 'EWS', 'SC', 'ST', 'PWD']),
+  requiresGroundFloor: z.boolean().optional(),
+  requiresScribe: z.boolean().optional(),
+  password: z.string().min(6).max(100),
+});
+
+const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
 
 const registerCandidateSchema = z.object({
   email: z.string().email(),
@@ -79,12 +101,87 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
     res.json({
       service: 'application-service',
       domain: 'candidate-registration-applications-fees',
-      status: 'scenario-1-ready',
+      status: 'integrated-auth-ready',
     });
   });
 
+  const jwtSecret = deps.jwtSecret ?? 'parikshahub-dev-jwt-secret-change-me';
+
+  if (deps.authService) {
+    const authSvc = deps.authService;
+
+    app.get('/api/v1/auth/demo-accounts', (_req, res) => {
+      res.json({ accounts: DEMO_ACCOUNTS_METADATA });
+    });
+
+    app.post(
+      '/api/v1/auth/register',
+      asyncRoute(async (req, res) => {
+        const parsed = registerAuthSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await authSvc.registerCandidate(parsed.data);
+        res.cookie(SESSION_COOKIE_NAME, out.token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 24 * 60 * 60 * 1000,
+        });
+        res.status(201).json({ user: out.user, candidate: out.candidate, token: out.token });
+      }),
+    );
+
+    app.post(
+      '/api/v1/auth/login',
+      asyncRoute(async (req, res) => {
+        const parsed = loginSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await authSvc.login(parsed.data.email, parsed.data.password);
+        res.cookie(SESSION_COOKIE_NAME, out.token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 24 * 60 * 60 * 1000,
+        });
+        res.status(200).json({ user: out.user, candidate: out.candidate ?? null, token: out.token });
+      }),
+    );
+
+    app.post('/api/v1/auth/logout', (_req, res) => {
+      res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+      res.status(200).json({ loggedOut: true });
+    });
+
+    app.get(
+      '/api/v1/auth/me',
+      asyncRoute(async (req, res) => {
+        const resolved = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (!resolved.authenticated || resolved.via !== 'jwt') {
+          res.status(401).json({ error: 'Not signed in' });
+          return;
+        }
+        const me = await authSvc.getMe(resolved.claims);
+        res.json(me);
+      }),
+    );
+  }
+
   if (deps.paymentService) {
     const svc = deps.paymentService;
+
+    app.get(
+      '/api/v1/applications/summary',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (_req, res) => {
+        const summary = await svc.getDashboardSummary();
+        res.json(summary);
+      }),
+    );
 
     app.post(
       '/api/v1/candidates',
@@ -110,6 +207,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
     app.post(
       '/api/v1/candidates/:id/photo',
       asyncRoute(async (req, res) => {
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (auth.authenticated && auth.via === 'jwt' && auth.claims.role === 'CANDIDATE' && auth.claims.candidateId !== req.params.id) {
+          res.status(403).json({ error: 'Forbidden: cannot modify another candidate photo' });
+          return;
+        }
         const parsed = uploadPhotoSchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({ error: parsed.error.message });
@@ -127,20 +229,8 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
     app.get(
       '/api/v1/candidates/:id/photo',
       asyncRoute(async (req, res) => {
-        const requesterId = req.header('x-candidate-id');
-        const testAuth = isAuthorizedTestControl(
-          req.header('x-test-control-token'),
-          deps.testControls,
-        );
-        if (!testAuth.allowed) {
-          if (!requesterId) {
-            res.status(401).json({ error: 'X-Candidate-Id header required to view candidate photo' });
-            return;
-          }
-          if (requesterId !== req.params.id) {
-            res.status(403).json({ error: 'Forbidden: cannot access another candidate photo' });
-            return;
-          }
+        if (!assertJwtCandidateAccess(req, res, req.params.id!, jwtSecret, deps.testControls, { resourceLabel: 'candidate photo' })) {
+          return;
         }
         const { buffer, contentType } = await svc.getCandidatePhoto(req.params.id!);
         res.setHeader('content-type', contentType);
@@ -156,6 +246,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
           res.status(400).json({ error: parsed.error.message });
           return;
         }
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (auth.authenticated && auth.via === 'jwt' && auth.claims.role === 'CANDIDATE' && auth.claims.candidateId !== parsed.data.candidateId) {
+          res.status(403).json({ error: 'Forbidden: cannot submit application for another candidate' });
+          return;
+        }
         const application = await svc.submitApplication(
           parsed.data,
           getCorrelationId() ?? 'unknown',
@@ -168,6 +263,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
       '/api/v1/applications/:id',
       asyncRoute(async (req, res) => {
         const application = await svc.getApplication(req.params.id!);
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (auth.authenticated && auth.via === 'jwt' && auth.claims.role === 'CANDIDATE' && auth.claims.candidateId !== application.candidateId) {
+          res.status(403).json({ error: 'Forbidden: cannot view another candidate application' });
+          return;
+        }
         res.json(application);
       }),
     );

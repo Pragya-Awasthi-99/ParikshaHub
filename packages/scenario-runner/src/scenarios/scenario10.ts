@@ -18,11 +18,12 @@ function round2(v: number): number {
 export async function runScenario10(ctx: ScenarioContext): Promise<ScenarioResult> {
   const startedAt = Date.now();
   const checks: ScenarioResult['checks'] = [];
+  const appBase = ctx.endpoints.application;
   const examBase = ctx.endpoints.examination;
   const evalBase = ctx.endpoints.evaluation;
   const resultBase = ctx.endpoints.result;
   const simBase = ctx.endpoints.simulators;
-  const tag = `${Math.floor(ctx.rand() * 0xfffff).toString(16).toUpperCase().padStart(5, '0')}`;
+  const tag = `${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.floor(ctx.rand() * 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
   const scope = `S10RUN-${tag}`;
   const d1 = `P1-${tag}`;
   const d2 = `P2-${tag}`;
@@ -30,13 +31,22 @@ export async function runScenario10(ctx: ScenarioContext): Promise<ScenarioResul
   const c1 = `R10A-${tag}`;
   const c2 = `R10B-${tag}`;
 
-  const adminHeaders = {
-    'content-type': 'application/json',
-    'x-admin-role': 'CONTROLLER',
-    'x-correlation-id': ctx.correlationId,
-  };
-
   try {
+    // 0. Authenticate controller via /api/v1/auth/login
+    const loginRes = await jsonFetch<{ token: string }>(`${appBase}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'controller@parikshahub.test',
+        password: 'Controller@2026',
+      }),
+    });
+
+    const adminHeaders = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${loginRes.body.token}`,
+      'x-correlation-id': ctx.correlationId,
+    };
     // 1. Provision isolated centres across SHIFT_1 and SHIFT_2 + seed applicants
     await Promise.all([
       jsonFetch(`${examBase}/api/v1/examination/centres`, {
@@ -241,11 +251,13 @@ export async function runScenario10(ctx: ScenarioContext): Promise<ScenarioResul
       await new Promise((r) => setTimeout(r, 200));
     }
 
-    const unpub = await jsonFetch(`${resultBase}/api/v1/results/by-roll/${rollsS1[0]}`);
+    const unpub = await jsonFetch(`${resultBase}/api/v1/results/by-roll/${rollsS1[0]}`, {
+      headers: adminHeaders,
+    });
     checks.push({
       name: 'unpublished-results-blocked',
       passed: unpub.status === 403,
-      detail: `candidate lookup before publish HTTP ${unpub.status}`,
+      detail: `lookup before publish HTTP ${unpub.status}`,
     });
 
     // 3. Revise SHIFT_1 first -> check mixed-stage completeness blocks normalisation
@@ -294,7 +306,7 @@ export async function runScenario10(ctx: ScenarioContext): Promise<ScenarioResul
     });
 
     let normV2Ready = false;
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 80; i += 1) {
       const runs = await jsonFetch<{ items: Array<{ version: number; stage: string }> }>(
         `${evalBase}/api/v1/evaluation/normalisation/runs?scope=${encodeURIComponent(scope)}`,
         { headers: adminHeaders },

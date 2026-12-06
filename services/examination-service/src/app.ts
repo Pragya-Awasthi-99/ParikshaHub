@@ -1,12 +1,14 @@
 import {
+  assertJwtCandidateAccess,
   attachNotFoundAndErrorHandlers,
   createBaseApp,
   getCorrelationId,
   InjectableClock,
-  isAuthorizedTestControl,
   type Logger,
   type ReadinessCheck,
+  requireAuthRoles,
   requireTestControlAuth,
+  resolveRequestAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
@@ -19,6 +21,7 @@ export interface ExaminationAppDeps {
   readinessChecks: ReadinessCheck[];
   clock: InjectableClock;
   testControls: TestControlConfig;
+  jwtSecret?: string;
   allocationService?: ExaminationAllocationService;
   admitCardService?: AdmitCardService;
 }
@@ -79,28 +82,8 @@ function asyncRoute(fn: (req: Request, res: Response, next: NextFunction) => Pro
   };
 }
 
-function assertCandidateAccess(
-  req: Request,
-  res: Response,
-  expectedCandidateId: string,
-  testControls: TestControlConfig,
-): boolean {
-  const testAuth = isAuthorizedTestControl(req.header('x-test-control-token'), testControls);
-  if (testAuth.allowed) return true;
-
-  const requester = req.header('x-candidate-id') ?? (typeof req.query.candidateId === 'string' ? req.query.candidateId : undefined);
-  if (!requester) {
-    res.status(401).json({ error: 'X-Candidate-Id header required to access candidate admit card' });
-    return false;
-  }
-  if (requester !== expectedCandidateId) {
-    res.status(403).json({ error: 'Forbidden: cannot access another candidate admit card' });
-    return false;
-  }
-  return true;
-}
-
 export function buildExaminationApp(deps: ExaminationAppDeps) {
+  const jwtSecret = deps.jwtSecret ?? 'parikshahub-dev-jwt-secret-change-me';
   const app = createBaseApp({
     serviceName: 'examination-service',
     logger: deps.logger,
@@ -176,12 +159,26 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
     );
 
     app.get(
+      '/api/v1/examination/overview',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (_req, res) => {
+        const overview = await svc.getOverviewStats();
+        res.json(overview);
+      }),
+    );
+
+    app.get(
       '/api/v1/examination/allocations',
       asyncRoute(async (req, res) => {
         const limit = Number(req.query.limit ?? 100) || 100;
+        const page = Number(req.query.page ?? 1) || 1;
         const centreCode = typeof req.query.centreCode === 'string' ? req.query.centreCode : undefined;
-        const items = await svc.listAllocations(limit, centreCode);
-        res.json({ count: items.length, items });
+        const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+        const [items, totalCount] = await Promise.all([
+          svc.listAllocations(limit, centreCode, search, page),
+          svc.countAllocations(centreCode, search),
+        ]);
+        res.json({ count: items.length, totalCount, page, limit, items });
       }),
     );
 
@@ -202,6 +199,11 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       '/api/v1/examination/allocations/by-application/:applicationId',
       asyncRoute(async (req, res) => {
         const result = await svc.getAllocationByApplication(req.params.applicationId!);
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        if (auth.authenticated && auth.via === 'jwt' && auth.claims.role === 'CANDIDATE' && auth.claims.candidateId !== result.applicant.candidateId) {
+          res.status(403).json({ error: 'Forbidden: cannot view another candidate allocation' });
+          return;
+        }
         res.json(result);
       }),
     );
@@ -247,6 +249,19 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
     );
 
     app.get(
+      '/api/v1/examination/admit-cards',
+      requireAuthRoles(['CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+        const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+        const page = Number(req.query.page ?? 1) || 1;
+        const limit = Number(req.query.limit ?? 25) || 25;
+        const list = await cards.listAdmitCards({ search, status, page, limit });
+        res.json(list);
+      }),
+    );
+
+    app.get(
       '/api/v1/examination/admit-cards/batches',
       asyncRoute(async (_req, res) => {
         const items = await cards.listBatches();
@@ -274,7 +289,7 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       '/api/v1/examination/admit-cards/by-application/:applicationId',
       asyncRoute(async (req, res) => {
         const card = await cards.getCandidateCardStatus(req.params.applicationId!);
-        if (!assertCandidateAccess(req, res, card.candidateId, deps.testControls)) return;
+        if (!assertJwtCandidateAccess(req, res, card.candidateId, jwtSecret, deps.testControls, { allowController: true, resourceLabel: 'admit card' })) return;
         res.json(card);
       }),
     );
@@ -283,7 +298,7 @@ export function buildExaminationApp(deps: ExaminationAppDeps) {
       '/api/v1/examination/admit-cards/:applicationId/download',
       asyncRoute(async (req, res) => {
         const card = await cards.getCandidateCardStatus(req.params.applicationId!);
-        if (!assertCandidateAccess(req, res, card.candidateId, deps.testControls)) return;
+        if (!assertJwtCandidateAccess(req, res, card.candidateId, jwtSecret, deps.testControls, { allowController: true, resourceLabel: 'admit card' })) return;
         const pdf = await cards.getCandidateCardPdf(req.params.applicationId!);
         res.setHeader('content-type', 'application/pdf');
         res.setHeader(

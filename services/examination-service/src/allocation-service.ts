@@ -669,12 +669,33 @@ export class ExaminationAllocationService {
     return run;
   }
 
-  async listAllocations(limit = 100, centreCode?: string) {
+  private buildAllocationWhere(
+    centreCode?: string,
+    search?: string,
+  ): Prisma.SeatAllocationWhereInput {
+    const cleanSearch = search?.trim();
+    const numericSeat = cleanSearch && /^\d+$/.test(cleanSearch) ? Number(cleanSearch) : null;
+    return {
+      ...(centreCode ? { centreShift: { centre: { code: centreCode } } } : {}),
+      ...(cleanSearch
+        ? {
+            OR: [
+              { rollNumber: { contains: cleanSearch, mode: 'insensitive' } },
+              { centreShift: { centre: { code: { contains: cleanSearch, mode: 'insensitive' } } } },
+              ...(numericSeat !== null ? [{ seatNumber: numericSeat }] : []),
+            ],
+          }
+        : {}),
+    };
+  }
+
+  async listAllocations(limit = 100, centreCode?: string, search?: string, page = 1) {
+    const take = Math.min(Math.max(limit, 1), 500);
+    const skip = (Math.max(page, 1) - 1) * take;
     return this.prisma.seatAllocation.findMany({
-      where: centreCode
-        ? { centreShift: { centre: { code: centreCode } } }
-        : undefined,
-      take: Math.min(limit, 500),
+      where: this.buildAllocationWhere(centreCode, search),
+      skip,
+      take,
       orderBy: { rollNumber: 'asc' },
       include: {
         centreShift: {
@@ -682,6 +703,75 @@ export class ExaminationAllocationService {
         },
       },
     });
+  }
+
+  async countAllocations(centreCode?: string, search?: string) {
+    return this.prisma.seatAllocation.count({
+      where: this.buildAllocationWhere(centreCode, search),
+    });
+  }
+
+  async getOverviewStats() {
+    const [
+      centres,
+      shifts,
+      eligibleTotal,
+      eligiblePending,
+      allocatedCount,
+      unallocatedCount,
+      latestRun,
+      admitIssued,
+      admitPending,
+      admitFailedOrWithdrawn,
+      latestBatch,
+    ] = await Promise.all([
+      this.prisma.examCentre.count(),
+      this.prisma.centreShift.findMany({
+        select: {
+          totalSeats: true,
+          groundFloorSeats: true,
+          scribeSeats: true,
+          allocatedCount: true,
+        },
+      }),
+      this.prisma.eligibleApplicant.count(),
+      this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ELIGIBLE' } }),
+      this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'ALLOCATED' } }),
+      this.prisma.eligibleApplicant.count({ where: { eligibilityStatus: 'UNALLOCATED' } }),
+      this.prisma.allocationRun.findFirst({ orderBy: { createdAt: 'desc' } }),
+      this.prisma.admitCard.count({ where: { status: 'ISSUED' } }),
+      this.prisma.admitCard.count({ where: { status: 'PENDING' } }),
+      this.prisma.admitCard.count({ where: { status: { in: ['FAILED', 'WITHDRAWN'] } } }),
+      this.prisma.admitCardBatchRun.findFirst({ orderBy: { createdAt: 'desc' } }),
+    ]);
+
+    const capacity = shifts.reduce(
+      (acc, s) => ({
+        totalSeats: acc.totalSeats + s.totalSeats,
+        groundFloorSeats: acc.groundFloorSeats + s.groundFloorSeats,
+        scribeSeats: acc.scribeSeats + s.scribeSeats,
+        occupiedSeats: acc.occupiedSeats + s.allocatedCount,
+      }),
+      { totalSeats: 0, groundFloorSeats: 0, scribeSeats: 0, occupiedSeats: 0 },
+    );
+
+    return {
+      totalCentres: centres,
+      totalShifts: shifts.length,
+      totalSeatCapacity: capacity.totalSeats,
+      availableSeatCapacity: Math.max(capacity.totalSeats - capacity.occupiedSeats, 0),
+      groundFloorCapacity: capacity.groundFloorSeats,
+      scribeCapacity: capacity.scribeSeats,
+      eligibleTotal,
+      eligiblePending,
+      allocatedCount,
+      unallocatedCount,
+      admitCardsIssued: admitIssued,
+      admitCardsPending: admitPending,
+      admitCardsFailed: admitFailedOrWithdrawn,
+      latestAllocationRun: latestRun,
+      latestAdmitCardBatch: latestBatch,
+    };
   }
 
   async resolveRollNumbers(rollNumbers: string[]) {

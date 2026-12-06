@@ -6,8 +6,13 @@ import {
   createEventEnvelope,
   createLogger,
   eventEnvelopeSchema,
+  hashPassword,
   InjectableClock,
   isAuthorizedTestControl,
+  parseCookies,
+  signAuthToken,
+  verifyAuthToken,
+  verifyPassword,
 } from './index';
 
 describe('@parikshahub/shared foundation', () => {
@@ -81,5 +86,37 @@ describe('@parikshahub/shared foundation', () => {
       .send({ now: '2026-12-06T10:00:00.000Z' });
     expect(allowedClock.status).toBe(200);
     expect(allowedClock.body.now).toBe('2026-12-06T10:00:00.000Z');
+  });
+
+  it('signs and verifies HS256 auth JWTs, hashes scrypt passwords, and rejects tampering', () => {
+    const hashed = hashPassword('StrongPass@2026');
+    expect(verifyPassword('StrongPass@2026', hashed)).toBe(true);
+    expect(verifyPassword('WrongPass', hashed)).toBe(false);
+
+    const secret = 'test-jwt-secret-key-min-16-chars';
+    const token = signAuthToken(
+      {
+        sub: 'user-1',
+        email: 'c@example.test',
+        role: 'CANDIDATE',
+        fullName: 'Test User',
+        candidateId: 'cand-1',
+      },
+      secret,
+      3600,
+    );
+
+    const verified = verifyAuthToken(token, secret);
+    expect(verified?.role).toBe('CANDIDATE');
+    expect(verified?.candidateId).toBe('cand-1');
+
+    // Tampered signature must fail
+    const parts = token.split('.');
+    const tampered = `${parts[0]}.${parts[1]}.invalid_sig`;
+    expect(verifyAuthToken(tampered, secret)).toBeNull();
+    expect(verifyAuthToken(token, 'different-secret-min-16-chars')).toBeNull();
+
+    const parsedCookies = parseCookies(`other=1; parikshahub_session=${encodeURIComponent(token)}`);
+    expect(parsedCookies.parikshahub_session).toBe(token);
   });
 });

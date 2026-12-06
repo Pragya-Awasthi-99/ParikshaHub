@@ -9,6 +9,7 @@ import {
 } from '@parikshahub/shared';
 import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
 import type { PaymentGatewayClient } from './gateway';
+import { sanitizeCandidate } from './auth-service';
 
 export class DomainError extends Error {
   constructor(
@@ -257,7 +258,7 @@ export class ApplicationPaymentService {
           requiresScribe: input.requiresScribe ?? false,
         },
       });
-      return candidate;
+      return sanitizeCandidate(candidate);
     } catch (err: unknown) {
       if ((err as { code?: string })?.code === 'P2002') {
         throw new DomainError(409, 'Candidate with this email is already registered');
@@ -274,7 +275,7 @@ export class ApplicationPaymentService {
     if (!candidate) {
       throw new DomainError(404, 'Candidate not found');
     }
-    return candidate;
+    return sanitizeCandidate(candidate);
   }
 
   async submitApplication(input: SubmitApplicationInput, correlationId: string) {
@@ -361,7 +362,7 @@ export class ApplicationPaymentService {
       where: { aggregateId: applicationId },
       orderBy: { createdAt: 'asc' },
     });
-    return { ...application, outboxEvents };
+    return { ...application, candidate: sanitizeCandidate(application.candidate), outboxEvents };
   }
 
   async initiatePayment(
@@ -817,5 +818,35 @@ export class ApplicationPaymentService {
     }
 
     return intent;
+  }
+
+  async getDashboardSummary() {
+    const [
+      totalCandidates,
+      totalApplications,
+      confirmedApplications,
+      paymentPendingApplications,
+      waiverApplications,
+      pendingGatewayIntents,
+      failedGatewayIntents,
+    ] = await Promise.all([
+      this.prisma.candidate.count(),
+      this.prisma.application.count(),
+      this.prisma.application.count({ where: { status: 'CONFIRMED' } }),
+      this.prisma.application.count({ where: { status: 'PAYMENT_PENDING' } }),
+      this.prisma.application.count({ where: { feeWaiverEligible: true } }),
+      this.prisma.paymentIntent.count({ where: { status: 'PENDING_GATEWAY' } }),
+      this.prisma.paymentIntent.count({ where: { status: 'FAILED' } }),
+    ]);
+
+    return {
+      totalCandidates,
+      totalApplications,
+      confirmedApplications,
+      paymentPendingApplications,
+      waiverApplications,
+      pendingGatewayIntents,
+      failedGatewayIntents,
+    };
   }
 }
