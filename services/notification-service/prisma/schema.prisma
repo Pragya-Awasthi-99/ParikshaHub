@@ -41,3 +41,26 @@ model ProcessedEvent {
   @@id([eventId, consumerName])
   @@map("processed_events")
 }
+
+model NotificationDelivery {
+  id                String    @id @default(uuid()) @db.Uuid
+  candidateId       String    @db.Uuid @map("candidate_id")
+  eventType         String    @map("event_type")
+  referenceId       String    @map("reference_id")
+  channel           String
+  recipientPhone    String    @map("recipient_phone")
+  messageBody       String    @map("message_body")
+  status            String
+  providerMessageId String?   @map("provider_message_id")
+  attemptCount      Int       @default(1) @map("attempt_count")
+  sentAt            DateTime? @map("sent_at")
+  confirmedAt       DateTime? @map("confirmed_at")
+  lastError         String?   @map("last_error")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@unique([candidateId, eventType, referenceId, channel])
+  @@index([referenceId, channel, status])
+  @@index([status, sentAt])
+  @@map("notification_deliveries")
+}

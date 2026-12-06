@@ -55,8 +55,10 @@ model Candidate {
   photoKey            String?      @map("photo_key")
   passwordHash        String?      @map("password_hash")
   createdAt           DateTime     @default(now()) @map("created_at")
-  updatedAt           DateTime     @updatedAt @map("updated_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
   application         Application?
+  objectionPayments   ObjectionPayment[]
+  objectionRefunds    ObjectionRefund[]
 
   @@map("candidates")
 }
@@ -130,4 +132,38 @@ model PaymentCallbackLog {
 
   @@index([paymentIntentId])
   @@map("payment_callback_logs")
+}
+
+model ObjectionPayment {
+  id             String   @id @default(uuid()) @db.Uuid
+  objectionId    String   @unique @db.Uuid @map("objection_id")
+  candidateId    String   @db.Uuid @map("candidate_id")
+  idempotencyKey String   @unique @map("idempotency_key")
+  merchantTxnRef String   @unique @map("merchant_txn_ref")
+  gatewayTxnId   String?  @map("gateway_txn_id")
+  amountInr      Int      @default(100) @map("amount_inr")
+  status         String
+  paidAt         DateTime? @map("paid_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  candidate      Candidate @relation(fields: [candidateId], references: [id])
+
+  @@index([candidateId, createdAt])
+  @@map("objection_payments")
+}
+
+model ObjectionRefund {
+  id                String    @id @default(uuid()) @db.Uuid
+  objectionId       String    @unique @db.Uuid @map("objection_id")
+  candidateId       String    @db.Uuid @map("candidate_id")
+  merchantRefundRef String    @unique @map("merchant_refund_ref")
+  gatewayRefundId   String    @unique @map("gateway_refund_id")
+  amountInr         Int       @default(100) @map("amount_inr")
+  status            String
+  refundedAt        DateTime  @map("refunded_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  candidate         Candidate @relation(fields: [candidateId], references: [id])
+
+  @@index([candidateId, createdAt])
+  @@map("objection_refunds")
 }

@@ -138,4 +138,156 @@ describe('application-service foundation and fee rules', () => {
       .set('authorization', `Bearer ${ctrlToken}`);
     expect(ctrlRes.status).toBe(200);
   });
+
+  it('prevents duplicate ₹100 objection payments and issues exactly-once refunds under duplicate events', async () => {
+    const { ApplicationPaymentService } = await import('./payment-service');
+    const payments = new Map<string, Record<string, unknown>>();
+    const refunds = new Map<string, Record<string, unknown>>();
+    const processed = new Set<string>();
+    const outbox: Array<Record<string, unknown>> = [];
+    let gatewayCharges = 0;
+    let gatewayRefunds = 0;
+
+    const fakePrisma = {
+      candidate: {
+        findUnique: async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          application: { id: 'app-1' },
+        }),
+      },
+      objectionPayment: {
+        findFirst: async ({ where }: { where: { OR: Array<{ objectionId?: string; idempotencyKey?: string }> } }) => {
+          for (const rec of payments.values()) {
+            if (where.OR.some((c) => (c.objectionId && rec.objectionId === c.objectionId) || (c.idempotencyKey && rec.idempotencyKey === c.idempotencyKey))) {
+              return rec;
+            }
+          }
+          return null;
+        },
+        findUnique: async ({ where }: { where: { objectionId: string } }) =>
+          payments.get(where.objectionId) ?? null,
+        findUniqueOrThrow: async ({ where }: { where: { objectionId: string } }) => {
+          const rec = payments.get(where.objectionId);
+          if (!rec) throw new Error('missing');
+          return rec;
+        },
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          payments.set(data.objectionId as string, data);
+          return data;
+        },
+        update: async ({ where, data }: { where: { objectionId: string }; data: Record<string, unknown> }) => {
+          const rec = { ...payments.get(where.objectionId), ...data };
+          payments.set(where.objectionId, rec);
+          return rec;
+        },
+        updateMany: async ({
+          where,
+          data,
+        }: {
+          where: { objectionId: string; status: { notIn: string[] } };
+          data: Record<string, unknown>;
+        }) => {
+          const cur = payments.get(where.objectionId);
+          if (!cur || where.status.notIn.includes(String(cur.status))) {
+            return { count: 0 };
+          }
+          payments.set(where.objectionId, { ...cur, ...data });
+          return { count: 1 };
+        },
+      },
+      objectionRefund: {
+        findUnique: async ({ where }: { where: { objectionId: string } }) =>
+          refunds.get(where.objectionId) ?? null,
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          refunds.set(data.objectionId as string, data);
+          return data;
+        },
+      },
+      processedEvent: {
+        findUnique: async ({ where }: { where: { eventId_consumerName: { eventId: string; consumerName: string } } }) =>
+          processed.has(`${where.eventId_consumerName.eventId}:${where.eventId_consumerName.consumerName}`)
+            ? { eventId: where.eventId_consumerName.eventId }
+            : null,
+        createMany: async ({ data }: { data: Array<{ eventId: string; consumerName: string }> }) => {
+          for (const row of data) processed.add(`${row.eventId}:${row.consumerName}`);
+        },
+      },
+      outboxEvent: {
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          outbox.push(data);
+          return data;
+        },
+      },
+      $transaction: async <T>(fn: (tx: typeof fakePrisma) => Promise<T>) => fn(fakePrisma),
+    };
+
+    const fakeGateway = {
+      charge: async () => {
+        gatewayCharges += 1;
+        return { kind: 'OK' as const, gatewayTxnId: 'GW-OBJ-1', status: 'CAPTURED' as const };
+      },
+      queryStatus: async () => ({ found: true, status: 'CAPTURED' as const, gatewayTxnId: 'GW-OBJ-1' }),
+      refund: async () => {
+        gatewayRefunds += 1;
+        return {
+          gatewayRefundId: 'RFD-GW-1',
+          status: 'REFUNDED' as const,
+          refundedAt: new Date().toISOString(),
+          idempotentReplay: false,
+        };
+      },
+    };
+
+    const svc = new ApplicationPaymentService(
+      fakePrisma as never,
+      fakeGateway as never,
+      new InjectableClock('system'),
+      createLogger('application-service-test', 'error'),
+      'http://localhost:4001',
+    );
+
+    const objId = '11111111-1111-4111-8111-111111111111';
+    const candId = '22222222-2222-4222-8222-222222222222';
+    const pay1 = await svc.payObjectionFee({
+      objectionId: objId,
+      candidateId: candId,
+      idempotencyKey: 'idem-1',
+      correlationId: 'corr-1',
+    });
+    const pay2 = await svc.payObjectionFee({
+      objectionId: objId,
+      candidateId: candId,
+      idempotencyKey: 'idem-1',
+      correlationId: 'corr-1',
+    });
+    expect(pay1.deduplicated).toBe(false);
+    expect(pay2.deduplicated).toBe(true);
+    expect(gatewayCharges).toBe(1);
+
+    const upheldPayload = {
+      objectionId: objId,
+      candidateId: candId,
+      answerKeyId: '33333333-3333-4333-8333-333333333333',
+      scope: 'GLOBAL',
+      shiftCode: 'SHIFT_1',
+      questionNo: 5,
+      proposedAnswer: 'B',
+      resolvedBy: 'evaluator@parikshahub.test',
+      resolvedAt: new Date().toISOString(),
+    };
+    const r1 = await svc.processObjectionUpheldRefund({
+      eventId: '44444444-4444-4444-8444-444444444444',
+      correlationId: 'corr-2',
+      payload: upheldPayload,
+    });
+    const r2 = await svc.processObjectionUpheldRefund({
+      eventId: '55555555-5555-4555-8555-555555555555',
+      correlationId: 'corr-2',
+      payload: upheldPayload,
+    });
+    expect(r1.outcome).toBe('REFUNDED');
+    expect(r2.outcome).toBe('ALREADY_REFUNDED');
+    expect(gatewayRefunds).toBe(1);
+    expect(outbox.filter((e) => e.eventType === 'application.objection.refunded')).toHaveLength(1);
+  });
 });

@@ -5,9 +5,11 @@ import { runScenario3 } from './scenarios/scenario3';
 import { runScenario4 } from './scenarios/scenario4';
 import { runScenario5 } from './scenarios/scenario5';
 import { runScenario7 } from './scenarios/scenario7';
+import { runScenario9 } from './scenarios/scenario9';
 import { runScenario10 } from './scenarios/scenario10';
 import { runScenario11 } from './scenarios/scenario11';
 import { runScenario12 } from './scenarios/scenario12';
+import { runScenario13 } from './scenarios/scenario13';
 import { runScenario16 } from './scenarios/scenario16';
 import { runSmokeScenario } from './scenarios/smoke';
 
@@ -25,12 +27,16 @@ const REGISTRY: Record<string, ScenarioFn> = {
   'scenario-5': runScenario5,
   '7': runScenario7,
   'scenario-7': runScenario7,
+  '9': runScenario9,
+  'scenario-9': runScenario9,
   '10': runScenario10,
   'scenario-10': runScenario10,
   '11': runScenario11,
   'scenario-11': runScenario11,
   '12': runScenario12,
   'scenario-12': runScenario12,
+  '13': runScenario13,
+  'scenario-13': runScenario13,
   '16': runScenario16,
   'scenario-16': runScenario16,
 };

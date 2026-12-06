@@ -572,4 +572,31 @@ export class ResultProjectionService {
       orderBy: [{ scope: 'asc' }, { normalisationVersion: 'desc' }],
     });
   }
+
+  async getPublicationRecipients(publicationRunId: string) {
+    const run = await this.prisma.resultPublicationRun.findUnique({
+      where: { id: publicationRunId },
+    });
+    if (!run) {
+      throw new ResultDomainError(404, `Publication run ${publicationRunId} not found`);
+    }
+    const rows = await this.prisma.candidateResultRecord.findMany({
+      where: { publicationRunId },
+      orderBy: { meritRank: 'asc' },
+      select: {
+        candidateId: true,
+        rollNumber: true,
+        shiftCode: true,
+        meritRank: true,
+        normalisedMarks: true,
+      },
+    });
+    return {
+      publicationRunId: run.id,
+      scope: run.scope,
+      normalisationVersion: run.normalisationVersion,
+      totalCandidates: rows.length,
+      recipients: rows,
+    };
+  }
 }

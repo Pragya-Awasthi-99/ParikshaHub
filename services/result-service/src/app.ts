@@ -135,6 +135,15 @@ export function buildResultApp(deps: ResultAppDeps) {
         res.json({ promotedCount: promoted.length, promotedRunIds: promoted });
       }),
     );
+
+    app.get(
+      '/internal/results/publications/:publicationRunId/recipients',
+      requireTestControlAuth(deps.testControls),
+      asyncRoute(async (req, res) => {
+        const out = await svc.getPublicationRecipients(req.params.publicationRunId!);
+        res.json(out);
+      }),
+    );
   }
 
   attachNotFoundAndErrorHandlers(app, deps.logger);

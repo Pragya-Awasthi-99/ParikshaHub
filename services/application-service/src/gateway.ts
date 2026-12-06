@@ -22,9 +22,24 @@ export interface GatewayStatusResult {
   status: 'CAPTURED' | 'FAILED' | 'PENDING' | 'NOT_FOUND';
 }
 
+export interface GatewayRefundInput {
+  objectionId: string;
+  merchantRefundRef: string;
+  candidateId?: string;
+  amountInr: number;
+}
+
+export interface GatewayRefundOutcome {
+  gatewayRefundId: string;
+  status: 'REFUNDED';
+  refundedAt: string;
+  idempotentReplay: boolean;
+}
+
 export interface PaymentGatewayClient {
   charge(input: GatewayChargeInput): Promise<GatewayChargeOutcome>;
   queryStatus(merchantTxnRef: string): Promise<GatewayStatusResult>;
+  refund(input: GatewayRefundInput): Promise<GatewayRefundOutcome>;
 }
 
 export class HttpPaymentGatewayClient implements PaymentGatewayClient {
@@ -89,6 +104,34 @@ export class HttpPaymentGatewayClient implements PaymentGatewayClient {
       found: body.status !== 'NOT_FOUND',
       gatewayTxnId: body.gatewayTxnId,
       status: body.status,
+    };
+  }
+
+  async refund(input: GatewayRefundInput): Promise<GatewayRefundOutcome> {
+    const response = await fetch(`${this.baseUrl}/simulators/payment/refund`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(`Gateway refund failed with HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+
+    const body = (await response.json()) as {
+      gatewayRefundId: string;
+      status: 'REFUNDED';
+      refundedAt: string;
+      idempotentReplay?: boolean;
+    };
+
+    return {
+      gatewayRefundId: body.gatewayRefundId,
+      status: body.status,
+      refundedAt: body.refundedAt,
+      idempotentReplay: Boolean(body.idempotentReplay),
     };
   }
 }

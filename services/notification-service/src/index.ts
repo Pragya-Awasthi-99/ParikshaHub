@@ -10,6 +10,7 @@ import {
 import { buildNotificationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
+import { NotificationService } from './notification-service';
 
 async function main() {
   const config = loadConfig();
@@ -22,9 +23,20 @@ async function main() {
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
+  const notificationService = new NotificationService(prisma, clock, logger, {
+    simulatorsUrl: config.SIMULATORS_URL,
+    resultUrl: config.RESULT_URL,
+    applicationUrl: config.APPLICATION_URL,
+    testControlToken: config.TEST_CONTROL_TOKEN ?? '',
+    smsRateLimitPerSec: config.SMS_RATE_LIMIT_PER_SEC,
+    smsReceiptWaitMs: config.SMS_RECEIPT_WAIT_MS,
+  });
+
   const app = buildNotificationApp({
     logger,
     clock,
+    jwtSecret: config.AUTH_JWT_SECRET,
+    notificationService,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

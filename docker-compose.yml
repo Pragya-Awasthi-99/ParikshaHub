@@ -297,10 +297,16 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4005
       NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SIMULATORS_URL: ${SIMULATORS_URL:-http://simulators:4010}
+      RESULT_URL: ${RESULT_URL:-http://result-service:4004}
+      APPLICATION_URL: ${APPLICATION_URL:-http://application-service:4001}
+      SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}
+      SMS_RECEIPT_WAIT_MS: ${SMS_RECEIPT_WAIT_MS:-1200}
     ports:
       - "4005:4005"
     depends_on:
@@ -328,11 +334,17 @@ services:
       NODE_ENV: ${NODE_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
+      ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
+      TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
       NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SIMULATORS_URL: ${SIMULATORS_URL:-http://simulators:4010}
+      RESULT_URL: ${RESULT_URL:-http://result-service:4004}
+      APPLICATION_URL: ${APPLICATION_URL:-http://application-service:4001}
       WORKER_PREFETCH: 20
       SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}
+      SMS_RECEIPT_WAIT_MS: ${SMS_RECEIPT_WAIT_MS:-1200}
     depends_on:
       notification-service:
         condition: service_healthy

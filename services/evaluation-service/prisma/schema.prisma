@@ -138,6 +138,7 @@ model AnswerKey {
   createdAt      DateTime     @default(now()) @map("created_at")
   scoringJobs    ScoringJob[]
   sheetScores    SheetScore[]
+  objections     AnswerKeyObjection[]
 
   @@unique([scope, shiftCode, version])
   @@index([scope, shiftCode, stage])
@@ -271,4 +272,33 @@ model OperatorAlert {
   @@index([acknowledged, createdAt])
   @@index([alertType, createdAt])
   @@map("operator_alerts")
+}
+
+model AnswerKeyObjection {
+  id                 String    @id @default(uuid()) @db.Uuid
+  answerKeyId        String    @db.Uuid @map("answer_key_id")
+  scope              String    @default("GLOBAL")
+  shiftCode          String    @map("shift_code")
+  candidateId        String    @db.Uuid @map("candidate_id")
+  rollNumber         String    @map("roll_number")
+  questionNo         Int       @map("question_no")
+  proposedAnswer     String    @map("proposed_answer")
+  rationale          String
+  status             String    @default("PAYMENT_PENDING")
+  paymentStatus      String    @default("UNPAID") @map("payment_status")
+  feeInr             Int       @default(100) @map("fee_inr")
+  refundGatewayId    String?   @map("refund_gateway_id")
+  refundedAt         DateTime? @map("refunded_at")
+  resolvedBy         String?   @map("resolved_by")
+  resolutionNote     String?   @map("resolution_note")
+  resolvedAt         DateTime? @map("resolved_at")
+  appliedAnswerKeyId String?   @db.Uuid @map("applied_answer_key_id")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+  answerKey          AnswerKey @relation(fields: [answerKeyId], references: [id])
+
+  @@unique([answerKeyId, questionNo, candidateId])
+  @@index([scope, status])
+  @@index([candidateId, createdAt])
+  @@map("answer_key_objections")
 }

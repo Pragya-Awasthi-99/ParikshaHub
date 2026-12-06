@@ -3,8 +3,10 @@ import {
   createEventEnvelope,
   EVENT_TYPES,
   EXAM_FEE_INR,
+  OBJECTION_FEE_INR,
   type Clock,
   type Logger,
+  type ObjectionUpheldPayload,
   WAIVER_ELIGIBLE_CATEGORIES,
 } from '@parikshahub/shared';
 import type { Prisma, PrismaClient } from '../node_modules/.prisma-client';
@@ -901,5 +903,340 @@ export class ApplicationPaymentService {
       totalPages: Math.max(1, Math.ceil(totalCount / limit)),
       items,
     };
+  }
+
+  async payObjectionFee(input: {
+    objectionId: string;
+    candidateId: string;
+    idempotencyKey?: string;
+    correlationId: string;
+  }) {
+    const cleanIdem = input.idempotencyKey?.trim() || `obj-pay-${input.objectionId}`;
+    const candidate = await this.prisma.candidate.findUnique({
+      where: { id: input.candidateId },
+      include: { application: { select: { id: true } } },
+    });
+    if (!candidate) {
+      throw new DomainError(404, `Candidate ${input.candidateId} not found`);
+    }
+
+    const existing = await this.prisma.objectionPayment.findFirst({
+      where: {
+        OR: [{ objectionId: input.objectionId }, { idempotencyKey: cleanIdem }],
+      },
+    });
+    if (existing) {
+      if (existing.objectionId !== input.objectionId) {
+        throw new DomainError(
+          409,
+          `Idempotency key ${cleanIdem} already bound to another objection`,
+        );
+      }
+      if (existing.status === 'CAPTURED' || existing.status === 'REFUNDED') {
+        const refund = await this.prisma.objectionRefund.findUnique({
+          where: { objectionId: input.objectionId },
+        });
+        return {
+          payment: existing,
+          refund,
+          deduplicated: true,
+        };
+      }
+    }
+
+    const merchantTxnRef = `OBJ-${input.objectionId.replace(/-/g, '').slice(0, 18).toUpperCase()}`;
+    if (!existing) {
+      try {
+        await this.prisma.objectionPayment.create({
+          data: {
+            id: randomUUID(),
+            objectionId: input.objectionId,
+            candidateId: input.candidateId,
+            idempotencyKey: cleanIdem,
+            merchantTxnRef,
+            amountInr: OBJECTION_FEE_INR,
+            status: 'PENDING',
+          },
+        });
+      } catch {
+        const raced = await this.prisma.objectionPayment.findUnique({
+          where: { objectionId: input.objectionId },
+        });
+        if (raced && (raced.status === 'CAPTURED' || raced.status === 'REFUNDED')) {
+          const refund = await this.prisma.objectionRefund.findUnique({
+            where: { objectionId: input.objectionId },
+          });
+          return {
+            payment: raced,
+            refund,
+            deduplicated: true,
+          };
+        }
+      }
+    }
+
+    const outcome = await this.gateway.charge({
+      merchantTxnRef,
+      applicationId: candidate.application?.id ?? input.candidateId,
+      amountInr: OBJECTION_FEE_INR,
+      callbackUrl: `${this.callbackBaseUrl}/api/v1/payments/callback`,
+    });
+
+    let resolvedStatus: 'CAPTURED' | 'FAILED' | 'PENDING' = 'PENDING';
+    let gatewayTxnId: string | undefined;
+
+    if (outcome.kind === 'OK') {
+      resolvedStatus = outcome.status;
+      gatewayTxnId = outcome.gatewayTxnId;
+    } else {
+      const queried = await this.gateway.queryStatus(merchantTxnRef).catch(() => null);
+      if (queried && queried.found && (queried.status === 'CAPTURED' || queried.status === 'FAILED')) {
+        resolvedStatus = queried.status;
+        gatewayTxnId = queried.gatewayTxnId;
+      }
+    }
+
+    if (resolvedStatus !== 'CAPTURED') {
+      const updated = await this.prisma.objectionPayment.update({
+        where: { objectionId: input.objectionId },
+        data: { status: resolvedStatus, gatewayTxnId: gatewayTxnId ?? null },
+      });
+      return {
+        payment: updated,
+        refund: null,
+        deduplicated: false,
+      };
+    }
+
+    const now = await this.clock.now();
+    const resolvedGatewayTxnId =
+      gatewayTxnId ?? `GW-OBJ-${input.objectionId.slice(0, 8).toUpperCase()}`;
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Atomic conditional claim serializes concurrent requests via PostgreSQL row lock
+      const claimed = await tx.objectionPayment.updateMany({
+        where: {
+          objectionId: input.objectionId,
+          status: { notIn: ['CAPTURED', 'REFUNDED'] },
+        },
+        data: {
+          status: 'CAPTURED',
+          gatewayTxnId: resolvedGatewayTxnId,
+          paidAt: now,
+        },
+      });
+
+      const payment = await tx.objectionPayment.findUniqueOrThrow({
+        where: { objectionId: input.objectionId },
+      });
+
+      if (claimed.count === 0) {
+        const refund = await tx.objectionRefund.findUnique({
+          where: { objectionId: input.objectionId },
+        });
+        return { payment, refund, deduplicated: true };
+      }
+
+      const envelope = createEventEnvelope({
+        eventType: EVENT_TYPES.OBJECTION_PAID,
+        schemaVersion: 1,
+        correlationId: input.correlationId,
+        occurredAt: now,
+        producer: 'application-service',
+        aggregateId: input.objectionId,
+        payload: {
+          objectionPaymentId: payment.id,
+          objectionId: payment.objectionId,
+          candidateId: payment.candidateId,
+          amountInr: OBJECTION_FEE_INR,
+          merchantTxnRef: payment.merchantTxnRef,
+          gatewayTxnId: payment.gatewayTxnId!,
+          paidAt: now.toISOString(),
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          id: envelope.eventId,
+          aggregateId: input.objectionId,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.OBJECTION_PAID,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      return { payment, refund: null, deduplicated: false };
+    });
+
+    return result;
+  }
+
+  async getObjectionPayment(objectionId: string, requesterCandidateId?: string) {
+    const payment = await this.prisma.objectionPayment.findUnique({
+      where: { objectionId },
+    });
+    if (!payment) {
+      throw new DomainError(404, `Objection payment for ${objectionId} not found`);
+    }
+    if (requesterCandidateId && payment.candidateId !== requesterCandidateId) {
+      throw new DomainError(403, 'Cannot view objection payment belonging to another candidate');
+    }
+    const refund = await this.prisma.objectionRefund.findUnique({
+      where: { objectionId },
+    });
+    return { payment, refund };
+  }
+
+  async listObjectionPayments(params: { candidateId?: string; page?: number; limit?: number }) {
+    const page = Math.max(params.page ?? 1, 1);
+    const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
+    const where: Prisma.ObjectionPaymentWhereInput = params.candidateId
+      ? { candidateId: params.candidateId }
+      : {};
+    const [payments, totalCount] = await Promise.all([
+      this.prisma.objectionPayment.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          candidate: { select: { email: true, fullName: true } },
+        },
+      }),
+      this.prisma.objectionPayment.count({ where }),
+    ]);
+    const refunds = await this.prisma.objectionRefund.findMany({
+      where: { objectionId: { in: payments.map((p) => p.objectionId) } },
+    });
+    const refundByObj = new Map(refunds.map((r) => [r.objectionId, r]));
+    return {
+      count: payments.length,
+      totalCount,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      items: payments.map((p) => ({
+        ...p,
+        refund: refundByObj.get(p.objectionId) ?? null,
+      })),
+    };
+  }
+
+  async processObjectionUpheldRefund(params: {
+    eventId: string;
+    correlationId: string;
+    payload: ObjectionUpheldPayload;
+  }) {
+    const consumerName = 'application-objection-refund-consumer';
+    const existingEvent = await this.prisma.processedEvent.findUnique({
+      where: { eventId_consumerName: { eventId: params.eventId, consumerName } },
+    });
+    if (existingEvent) {
+      return { outcome: 'DUPLICATE_EVENT' as const };
+    }
+
+    const existingRefund = await this.prisma.objectionRefund.findUnique({
+      where: { objectionId: params.payload.objectionId },
+    });
+    if (existingRefund) {
+      await this.prisma.processedEvent.createMany({
+        data: [{ eventId: params.eventId, consumerName }],
+        skipDuplicates: true,
+      });
+      return { outcome: 'ALREADY_REFUNDED' as const, refund: existingRefund };
+    }
+
+    const payment = await this.prisma.objectionPayment.findUnique({
+      where: { objectionId: params.payload.objectionId },
+    });
+    if (!payment || (payment.status !== 'CAPTURED' && payment.status !== 'REFUNDED')) {
+      throw new DomainError(
+        409,
+        `Cannot refund objection ${params.payload.objectionId}: captured payment record missing`,
+      );
+    }
+
+    const merchantRefundRef = `RFD-${params.payload.objectionId.replace(/-/g, '').slice(0, 18).toUpperCase()}`;
+    const gatewayRefund = await this.gateway.refund({
+      objectionId: params.payload.objectionId,
+      merchantRefundRef,
+      candidateId: payment.candidateId,
+      amountInr: OBJECTION_FEE_INR,
+    });
+
+    const now = await this.clock.now();
+    const persisted = await this.prisma.$transaction(async (tx) => {
+      const dupCheck = await tx.objectionRefund.findUnique({
+        where: { objectionId: params.payload.objectionId },
+      });
+      await tx.processedEvent.createMany({
+        data: [{ eventId: params.eventId, consumerName }],
+        skipDuplicates: true,
+      });
+      if (dupCheck) {
+        return { outcome: 'ALREADY_REFUNDED' as const, refund: dupCheck };
+      }
+
+      const refund = await tx.objectionRefund.create({
+        data: {
+          id: randomUUID(),
+          objectionId: params.payload.objectionId,
+          candidateId: payment.candidateId,
+          merchantRefundRef,
+          gatewayRefundId: gatewayRefund.gatewayRefundId,
+          amountInr: OBJECTION_FEE_INR,
+          status: 'REFUNDED',
+          refundedAt: new Date(gatewayRefund.refundedAt),
+        },
+      });
+
+      await tx.objectionPayment.update({
+        where: { objectionId: params.payload.objectionId },
+        data: { status: 'REFUNDED' },
+      });
+
+      const envelope = createEventEnvelope({
+        eventType: EVENT_TYPES.OBJECTION_REFUNDED,
+        schemaVersion: 1,
+        correlationId: params.correlationId,
+        occurredAt: now,
+        producer: 'application-service',
+        aggregateId: params.payload.objectionId,
+        payload: {
+          objectionRefundId: refund.id,
+          objectionId: refund.objectionId,
+          candidateId: refund.candidateId,
+          amountInr: OBJECTION_FEE_INR,
+          merchantRefundRef: refund.merchantRefundRef,
+          gatewayRefundId: refund.gatewayRefundId,
+          refundedAt: refund.refundedAt.toISOString(),
+        },
+      });
+
+      await tx.outboxEvent.create({
+        data: {
+          id: envelope.eventId,
+          aggregateId: params.payload.objectionId,
+          eventType: envelope.eventType,
+          schemaVersion: envelope.schemaVersion,
+          routingKey: EVENT_TYPES.OBJECTION_REFUNDED,
+          payload: envelope as unknown as Prisma.InputJsonValue,
+          status: 'PENDING',
+        },
+      });
+
+      return { outcome: 'REFUNDED' as const, refund };
+    });
+
+    return persisted;
+  }
+
+  async getCandidateContacts(candidateIds: string[]) {
+    if (candidateIds.length === 0) return [];
+    return this.prisma.candidate.findMany({
+      where: { id: { in: candidateIds } },
+      select: { id: true, phone: true, email: true, fullName: true },
+    });
   }
 }

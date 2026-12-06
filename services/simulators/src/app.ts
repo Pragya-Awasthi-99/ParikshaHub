@@ -22,6 +22,8 @@ export interface SimulatorFaultConfig {
     disagreeStatusVsCallback: boolean;
     statusQueryOverride: 'NONE' | 'CAPTURED' | 'FAILED' | 'PENDING';
     forceFailCharge: boolean;
+    failFirstRefundAttempt: boolean;
+    forceFailRefund: boolean;
   };
   sms: {
     rateLimitPerSec: number;
@@ -60,6 +62,41 @@ export interface GatewayOrderRecord {
   }>;
 }
 
+export interface GatewayRefundRecord {
+  objectionId: string;
+  merchantRefundRef: string;
+  gatewayRefundId: string;
+  candidateId?: string;
+  amountInr: number;
+  status: 'REFUNDED' | 'FAILED';
+  refundCount: number;
+  attemptCount: number;
+  refundedAt: string;
+}
+
+export interface SmsDispatchRecord {
+  providerMessageId: string;
+  to: string;
+  candidateId?: string;
+  eventType?: string;
+  referenceId?: string;
+  message: string;
+  acceptedAt: string;
+  silentlyDropped: boolean;
+}
+
+export interface WhatsappDispatchRecord {
+  providerMessageId: string;
+  to: string;
+  candidateId?: string;
+  eventType?: string;
+  referenceId?: string;
+  message: string;
+  acceptedAt: string;
+  acceptedAtMs: number;
+  deliverAfterMs: number;
+}
+
 export function createDefaultFaultConfig(smsRateLimitPerSec = 100): SimulatorFaultConfig {
   return {
     payment: {
@@ -70,6 +107,8 @@ export function createDefaultFaultConfig(smsRateLimitPerSec = 100): SimulatorFau
       disagreeStatusVsCallback: false,
       statusQueryOverride: 'NONE',
       forceFailCharge: false,
+      failFirstRefundAttempt: false,
+      forceFailRefund: false,
     },
     sms: {
       rateLimitPerSec: smsRateLimitPerSec,
@@ -101,6 +140,8 @@ const faultPatchSchema = z.object({
       disagreeStatusVsCallback: z.boolean().optional(),
       statusQueryOverride: z.enum(['NONE', 'CAPTURED', 'FAILED', 'PENDING']).optional(),
       forceFailCharge: z.boolean().optional(),
+      failFirstRefundAttempt: z.boolean().optional(),
+      forceFailRefund: z.boolean().optional(),
     })
     .optional(),
   sms: z
@@ -145,6 +186,25 @@ const triggerCallbackSchema = z.object({
   repeatCount: z.number().int().min(1).max(10).optional(),
 });
 
+const refundRequestSchema = z.object({
+  objectionId: z.string().min(1),
+  merchantRefundRef: z.string().min(1),
+  candidateId: z.string().optional(),
+  amountInr: z.number().int().positive(),
+});
+
+const smsSendSchema = z.object({
+  to: z.string().min(4),
+  message: z.string().min(1),
+  candidateId: z.string().optional(),
+  eventType: z.string().optional(),
+  referenceId: z.string().optional(),
+});
+
+const smsReceiptsQuerySchema = z.object({
+  messageIds: z.array(z.string().min(1)).max(5000),
+});
+
 const scanningHubUploadSchema = z.object({
   hubCode: z.string().min(2).max(32).default('HUB-SCAN-01'),
   batchKey: z.string().min(3).max(120).optional(),
@@ -177,6 +237,11 @@ export interface SimulatorsAppDeps {
 export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
   const faultState = createDefaultFaultConfig(deps.smsRateLimitPerSec);
   const paymentOrders = new Map<string, GatewayOrderRecord>();
+  const refundRecords = new Map<string, GatewayRefundRecord>();
+  const refundAttempts = new Map<string, number>();
+  const smsRecords = new Map<string, SmsDispatchRecord>();
+  const smsSendTimestampsMs: number[] = [];
+  const whatsappRecords = new Map<string, WhatsappDispatchRecord>();
   const departmentInbox: Array<{ receivedAt: string; verified: boolean; payload: unknown }> = [];
   const scanningHubRuns: ScanningHubRunRecord[] = [];
   const evaluationUrl = (deps.evaluationUrl ?? 'http://evaluation-service:4003').replace(/\/$/, '');
@@ -223,6 +288,11 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
   app.post('/internal/faults/reset', testAuth, (_req, res) => {
     Object.assign(faultState, createDefaultFaultConfig(deps.smsRateLimitPerSec));
     paymentOrders.clear();
+    refundRecords.clear();
+    refundAttempts.clear();
+    smsRecords.clear();
+    smsSendTimestampsMs.length = 0;
+    whatsappRecords.clear();
     departmentInbox.length = 0;
     scanningHubRuns.length = 0;
     res.json(faultState);
@@ -373,13 +443,200 @@ export function buildSimulatorsApp(deps: SimulatorsAppDeps) {
     res.json({ count: items.length, totalCaptures, items });
   });
 
-  // Other vendor stubs (expanded in Priority 2/3)
-  app.post('/simulators/sms/send', (_req, res) => {
-    res.status(202).json({ status: 'queued', mode: 'foundation-stub' });
+  app.post('/simulators/payment/refund', (req, res) => {
+    const parsed = refundRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const { objectionId, merchantRefundRef, candidateId, amountInr } = parsed.data;
+    const attempts = (refundAttempts.get(objectionId) ?? 0) + 1;
+    refundAttempts.set(objectionId, attempts);
+
+    if (faultState.payment.forceFailRefund) {
+      res.status(422).json({ error: 'Payment gateway forced refund failure' });
+      return;
+    }
+
+    if (faultState.payment.failFirstRefundAttempt && attempts === 1) {
+      res.status(503).json({ error: 'Simulated transient refund gateway error on attempt 1' });
+      return;
+    }
+
+    const existing = refundRecords.get(objectionId);
+    if (existing) {
+      existing.attemptCount = attempts;
+      res.json({
+        ...existing,
+        idempotentReplay: true,
+      });
+      return;
+    }
+
+    const record: GatewayRefundRecord = {
+      objectionId,
+      merchantRefundRef,
+      gatewayRefundId: `RFD-${randomUUID().slice(0, 12).toUpperCase()}`,
+      candidateId,
+      amountInr,
+      status: 'REFUNDED',
+      refundCount: 1,
+      attemptCount: attempts,
+      refundedAt: new Date().toISOString(),
+    };
+    refundRecords.set(objectionId, record);
+    res.json({
+      ...record,
+      idempotentReplay: false,
+    });
   });
 
-  app.post('/simulators/whatsapp/send', (_req, res) => {
-    res.status(202).json({ status: 'queued', mode: 'foundation-stub' });
+  app.get('/simulators/payment/refunds', testAuth, (req, res) => {
+    const objectionId =
+      typeof req.query.objectionId === 'string' ? req.query.objectionId : undefined;
+    const items = Array.from(refundRecords.values()).filter(
+      (r) => !objectionId || r.objectionId === objectionId,
+    );
+    const totalRefunds = items.reduce((sum, r) => sum + r.refundCount, 0);
+    res.json({ count: items.length, totalRefunds, items });
+  });
+
+  // SMS Simulator: strict per-second window (100 msg/s default -> 429) + silent drop (without notifying caller)
+  app.post('/simulators/sms/send', (req, res) => {
+    const parsed = smsSendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const nowMs = Date.now();
+    while (smsSendTimestampsMs.length > 0 && nowMs - (smsSendTimestampsMs[0] ?? nowMs) >= 1000) {
+      smsSendTimestampsMs.shift();
+    }
+    if (smsSendTimestampsMs.length >= faultState.sms.rateLimitPerSec) {
+      const oldestMs = smsSendTimestampsMs[0] ?? nowMs;
+      const retryAfterMs = Math.max(50, 1000 - (nowMs - oldestMs));
+      res.status(429).json({
+        error: `SMS provider rate limit exceeded (${faultState.sms.rateLimitPerSec} msg/sec)`,
+        retryAfterMs,
+      });
+      return;
+    }
+    smsSendTimestampsMs.push(nowMs);
+
+    const dropRate = faultState.sms.silentDropRate;
+    const silentlyDropped = dropRate >= 1 ? true : dropRate <= 0 ? false : Math.random() < dropRate;
+    const providerMessageId = `SMS-${randomUUID().slice(0, 12).toUpperCase()}`;
+
+    smsRecords.set(providerMessageId, {
+      providerMessageId,
+      to: parsed.data.to,
+      candidateId: parsed.data.candidateId,
+      eventType: parsed.data.eventType,
+      referenceId: parsed.data.referenceId,
+      message: parsed.data.message,
+      acceptedAt: new Date(nowMs).toISOString(),
+      silentlyDropped,
+    });
+
+    // Never leak silent drop to the caller: gateway always reports accepted
+    res.status(202).json({
+      accepted: true,
+      status: 'accepted',
+      providerMessageId,
+    });
+  });
+
+  app.post('/simulators/sms/receipts/query', (req, res) => {
+    const parsed = smsReceiptsQuerySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const receipts = parsed.data.messageIds.map((messageId) => {
+      const rec = smsRecords.get(messageId);
+      if (!rec) {
+        return { providerMessageId: messageId, status: 'UNKNOWN' as const };
+      }
+      if (rec.silentlyDropped) {
+        return { providerMessageId: messageId, status: 'PENDING' as const };
+      }
+      return {
+        providerMessageId: messageId,
+        status: 'DELIVERED' as const,
+        confirmedAt: rec.acceptedAt,
+      };
+    });
+    res.json({ receipts });
+  });
+
+  // WhatsApp Simulator: reliable delivery with delayed delivery receipt
+  app.post('/simulators/whatsapp/send', (req, res) => {
+    const parsed = smsSendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const nowMs = Date.now();
+    const providerMessageId = `WA-${randomUUID().slice(0, 12).toUpperCase()}`;
+    whatsappRecords.set(providerMessageId, {
+      providerMessageId,
+      to: parsed.data.to,
+      candidateId: parsed.data.candidateId,
+      eventType: parsed.data.eventType,
+      referenceId: parsed.data.referenceId,
+      message: parsed.data.message,
+      acceptedAt: new Date(nowMs).toISOString(),
+      acceptedAtMs: nowMs,
+      deliverAfterMs: faultState.whatsapp.receiptDelayMs,
+    });
+    res.status(202).json({
+      accepted: true,
+      status: 'accepted',
+      providerMessageId,
+      receiptDelayMs: faultState.whatsapp.receiptDelayMs,
+    });
+  });
+
+  app.get('/simulators/whatsapp/status/:messageId', (req, res) => {
+    const rec = whatsappRecords.get(req.params.messageId);
+    if (!rec) {
+      res.status(404).json({ error: 'WhatsApp message not found' });
+      return;
+    }
+    const elapsed = Date.now() - rec.acceptedAtMs;
+    const delivered = elapsed >= rec.deliverAfterMs;
+    res.json({
+      providerMessageId: rec.providerMessageId,
+      status: delivered ? 'DELIVERED' : 'PENDING',
+      acceptedAt: rec.acceptedAt,
+      confirmedAt: delivered
+        ? new Date(rec.acceptedAtMs + rec.deliverAfterMs).toISOString()
+        : null,
+    });
+  });
+
+  app.get('/simulators/notifications/audit', testAuth, (req, res) => {
+    const referenceId =
+      typeof req.query.referenceId === 'string' ? req.query.referenceId : undefined;
+    const smsItems = Array.from(smsRecords.values()).filter(
+      (r) => !referenceId || r.referenceId === referenceId,
+    );
+    const waItems = Array.from(whatsappRecords.values()).filter(
+      (r) => !referenceId || r.referenceId === referenceId,
+    );
+    res.json({
+      sms: {
+        acceptedCount: smsItems.length,
+        deliveredCount: smsItems.filter((i) => !i.silentlyDropped).length,
+        silentlyDroppedCount: smsItems.filter((i) => i.silentlyDropped).length,
+        items: smsItems,
+      },
+      whatsapp: {
+        count: waItems.length,
+        items: waItems,
+      },
+    });
   });
 
   app.post('/simulators/department/webhook', (req, res) => {

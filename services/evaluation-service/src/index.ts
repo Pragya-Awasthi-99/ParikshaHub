@@ -16,6 +16,7 @@ import { buildEvaluationApp } from './app';
 import { loadConfig } from './config';
 import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
 import { HttpRollResolver, SheetIngestionService } from './ingestion-service';
+import { ObjectionService } from './objection-service';
 import { ScoringAndNormalisationService } from './scoring-service';
 
 async function main() {
@@ -51,12 +52,14 @@ async function main() {
   );
 
   const scoringService = new ScoringAndNormalisationService(prisma, clock, logger);
+  const objectionService = new ObjectionService(prisma, clock, logger);
 
   const app = buildEvaluationApp({
     logger,
     clock,
     ingestionService,
     scoringService,
+    objectionService,
     jwtSecret: config.AUTH_JWT_SECRET,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,

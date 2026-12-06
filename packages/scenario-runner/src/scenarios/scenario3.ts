@@ -233,6 +233,7 @@ export async function runScenario3(ctx: ScenarioContext): Promise<ScenarioResult
 
   // Cancel primary centre S3A (900 candidates) -> reallocate only to reserve district D2 without disturbing D3
   const cancelRes = await jsonFetch<{
+    cancellationRun: { id: string };
     reallocatedCount: number;
     unallocatedCount: number;
     reissuedCardsCount: number;
@@ -343,6 +344,49 @@ export async function runScenario3(ctx: ScenarioContext): Promise<ScenarioResult
       reserveShift?.allocatedScribe <= reserveShift?.scribeSeats &&
       unaffectedCentre?.shifts[0]?.allocatedCount === 40,
     detail: `oldQrValid=${oldQrCheck.body.valid}, newCentre=${newQrCheck.body.centreCode}, unaffRollSame=${unaffCardAfter.body.rollNumber === unaffectedRollBefore}, reserveAllocated=${reserveShift?.allocatedCount}`,
+  });
+
+  const cancellationRunId = cancelRes.body.cancellationRun?.id ?? '';
+  let notifyUnique = 0;
+  let notifyTotalSms = 0;
+  let unaffNotifyCount = -1;
+  const notifyDeadline = Date.now() + 35_000;
+  while (cancellationRunId && Date.now() < notifyDeadline) {
+    const [sumRes, unaffNotifyRes] = await Promise.all([
+      jsonFetch<{
+        uniqueRecipients: number;
+        smsSentUnconfirmed: number;
+        smsDelivered: number;
+        smsFailedFallback: number;
+      }>(
+        `${ctx.endpoints.notification}/api/v1/notifications/summary?referenceId=${cancellationRunId}&eventType=examination.centre.cancelled`,
+        { headers: authHeaders },
+      ),
+      jsonFetch<{ totalCount: number }>(
+        `${ctx.endpoints.notification}/api/v1/notifications/deliveries?referenceId=${cancellationRunId}&candidateId=${sampleUnaffected.candidateId}`,
+        { headers: authHeaders },
+      ),
+    ]);
+    notifyUnique = sumRes.body.uniqueRecipients ?? 0;
+    notifyTotalSms =
+      (sumRes.body.smsSentUnconfirmed ?? 0) +
+      (sumRes.body.smsDelivered ?? 0) +
+      (sumRes.body.smsFailedFallback ?? 0);
+    unaffNotifyCount = unaffNotifyRes.body.totalCount ?? -1;
+    if (notifyUnique === 900 && notifyTotalSms === 900) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  checks.push({
+    name: 'notifications:exactly-900-affected-cancelled-notifications-zero-unaffected',
+    passed:
+      Boolean(cancellationRunId) &&
+      notifyUnique === 900 &&
+      notifyTotalSms === 900 &&
+      unaffNotifyCount === 0,
+    detail: `cancellationRunId=${cancellationRunId}, uniqueRecipients=${notifyUnique}, totalSms=${notifyTotalSms}, unaffNotifyCount=${unaffNotifyCount}`,
   });
 
   return {

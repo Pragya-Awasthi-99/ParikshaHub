@@ -179,4 +179,100 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
     expect(auth.body.published).toBe(false);
     expect(auth.body.previewOnly).toBe(true);
   });
+
+  it('rejects resolving unpaid objections and emits OBJECTION_UPHELD only on UPHELD decision', async () => {
+    const { ObjectionService } = await import('./objection-service');
+    const objStore = new Map<string, Record<string, unknown>>();
+    const outbox: Array<Record<string, unknown>> = [];
+
+    const fakePrisma = {
+      answerKeyObjection: {
+        findUnique: async ({ where }: { where: { id: string } }) => objStore.get(where.id) ?? null,
+        update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const updated = { ...objStore.get(where.id), ...data };
+          objStore.set(where.id, updated);
+          return updated;
+        },
+      },
+      outboxEvent: {
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          outbox.push(data);
+          return data;
+        },
+      },
+      $transaction: async <T>(fn: (tx: typeof fakePrisma) => Promise<T>) => fn(fakePrisma),
+    };
+
+    const objIdUnpaid = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const objIdPaidUpheld = 'bbbbbbbb-1111-4111-8111-111111111111';
+    const objIdPaidRejected = 'cccccccc-1111-4111-8111-111111111111';
+    objStore.set(objIdUnpaid, {
+      id: objIdUnpaid,
+      candidateId: 'cand-1',
+      answerKeyId: 'ak-1',
+      scope: 'GLOBAL',
+      shiftCode: 'SHIFT_1',
+      questionNo: 3,
+      proposedAnswer: 'B',
+      status: 'PAYMENT_PENDING',
+      paymentStatus: 'UNPAID',
+    });
+    objStore.set(objIdPaidUpheld, {
+      id: objIdPaidUpheld,
+      candidateId: 'cand-1',
+      answerKeyId: 'ak-1',
+      scope: 'GLOBAL',
+      shiftCode: 'SHIFT_1',
+      questionNo: 4,
+      proposedAnswer: 'C',
+      status: 'SUBMITTED',
+      paymentStatus: 'PAID',
+    });
+    objStore.set(objIdPaidRejected, {
+      id: objIdPaidRejected,
+      candidateId: 'cand-2',
+      answerKeyId: 'ak-1',
+      scope: 'GLOBAL',
+      shiftCode: 'SHIFT_1',
+      questionNo: 5,
+      proposedAnswer: 'D',
+      status: 'SUBMITTED',
+      paymentStatus: 'PAID',
+    });
+
+    const svc = new ObjectionService(
+      fakePrisma as never,
+      new InjectableClock('system'),
+      createLogger('eval-obj-test', 'error'),
+    );
+
+    await expect(
+      svc.resolveObjection({
+        objectionId: objIdUnpaid,
+        decision: 'UPHELD',
+        resolutionNote: 'Should block',
+        resolvedBy: 'eval@test',
+        correlationId: 'c1',
+      }),
+    ).rejects.toThrow('cannot be resolved before');
+
+    await svc.resolveObjection({
+      objectionId: objIdPaidRejected,
+      decision: 'REJECTED',
+      resolutionNote: 'Original key matches textbook',
+      resolvedBy: 'eval@test',
+      correlationId: 'c2',
+    });
+    expect(outbox).toHaveLength(0);
+
+    await svc.resolveObjection({
+      objectionId: objIdPaidUpheld,
+      decision: 'UPHELD',
+      resolutionNote: 'Typo in provisional key Q4',
+      resolvedBy: 'eval@test',
+      correlationId: 'c3',
+    });
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.eventType).toBe('evaluation.objection.upheld');
+  });
 });

@@ -7,6 +7,7 @@ import {
   type Logger,
   type ReadinessCheck,
   requireAuthRoles,
+  requireTestControlAuth,
   resolveRequestAuth,
   SESSION_COOKIE_NAME,
   type TestControlConfig,
@@ -329,6 +330,95 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
           getCorrelationId() ?? 'unknown',
         );
         res.status(200).json(reconciled);
+      }),
+    );
+
+    const payObjectionHandler = asyncRoute(async (req, res) => {
+      const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+      const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+      const bodyCandidateId =
+        typeof req.body?.candidateId === 'string' ? req.body.candidateId : undefined;
+      const candidateId =
+        claims?.role === 'CANDIDATE' ? claims.candidateId : bodyCandidateId ?? claims?.candidateId;
+      if (!candidateId) {
+        res.status(400).json({ error: 'candidateId is required' });
+        return;
+      }
+      const headerKey = req.header('idempotency-key')?.trim();
+      const bodyKey =
+        typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+      const result = await svc.payObjectionFee({
+        objectionId: req.params.objectionId!,
+        candidateId,
+        idempotencyKey: headerKey || bodyKey,
+        correlationId: getCorrelationId() ?? 'unknown',
+      });
+      res.status(result.deduplicated ? 200 : 201).json(result);
+    });
+
+    app.post(
+      '/api/v1/payments/objections/:objectionId/pay',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER'], jwtSecret, deps.testControls),
+      payObjectionHandler,
+    );
+    app.post(
+      '/api/v1/objections/:objectionId/pay',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER'], jwtSecret, deps.testControls),
+      payObjectionHandler,
+    );
+
+    const getObjectionPaymentHandler = asyncRoute(async (req, res) => {
+      const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+      const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+      const requesterCandidateId = claims?.role === 'CANDIDATE' ? claims.candidateId : undefined;
+      const result = await svc.getObjectionPayment(req.params.objectionId!, requesterCandidateId);
+      res.json(result);
+    });
+
+    app.get(
+      '/api/v1/payments/objections/:objectionId',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER', 'EVALUATOR'], jwtSecret, deps.testControls),
+      getObjectionPaymentHandler,
+    );
+    app.get(
+      '/api/v1/objections/:objectionId/payment',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER', 'EVALUATOR'], jwtSecret, deps.testControls),
+      getObjectionPaymentHandler,
+    );
+
+    app.get(
+      '/api/v1/payments/objections',
+      requireAuthRoles(['CANDIDATE', 'CONTROLLER'], jwtSecret, deps.testControls),
+      asyncRoute(async (req, res) => {
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+        const candidateId =
+          claims?.role === 'CANDIDATE'
+            ? claims.candidateId
+            : typeof req.query.candidateId === 'string'
+              ? req.query.candidateId
+              : undefined;
+        const page = req.query.page ? Number(req.query.page) : 1;
+        const limit = req.query.limit ? Number(req.query.limit) : 25;
+        const result = await svc.listObjectionPayments({ candidateId, page, limit });
+        res.json(result);
+      }),
+    );
+
+    app.post(
+      '/internal/applications/contacts',
+      requireTestControlAuth(deps.testControls),
+      asyncRoute(async (req, res) => {
+        const schema = z.object({
+          candidateIds: z.array(z.string().uuid()).max(2000),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const contacts = await svc.getCandidateContacts(parsed.data.candidateIds);
+        res.json({ count: contacts.length, contacts });
       }),
     );
   }

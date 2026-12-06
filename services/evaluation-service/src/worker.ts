@@ -7,6 +7,8 @@ import {
   EVENT_TYPES,
   getS3ObjectBuffer,
   InjectableClock,
+  objectionPaidPayloadSchema,
+  objectionRefundedPayloadSchema,
   putS3Object,
   QUEUES,
   RabbitClient,
@@ -16,6 +18,7 @@ import {
 import { loadConfig } from './config';
 import { prisma } from './db';
 import { HttpRollResolver, SheetIngestionService } from './ingestion-service';
+import { ObjectionService } from './objection-service';
 import { ScoringAndNormalisationService } from './scoring-service';
 
 async function main() {
@@ -51,6 +54,7 @@ async function main() {
     chunkSize: config.SCORING_CHUNK_SIZE,
     chunkDelayMs: config.SCORING_CHUNK_DELAY_MS,
   });
+  const objectionService = new ObjectionService(prisma, clock, logger);
 
   await rabbit.ensureQueue({
     queue: QUEUES.EVAL_SHEET_INGESTION,
@@ -60,6 +64,11 @@ async function main() {
   await rabbit.ensureQueue({
     queue: QUEUES.EVAL_SCORING,
     routingKeys: [EVENT_TYPES.ANSWER_KEY_REVISED],
+  });
+
+  await rabbit.ensureQueue({
+    queue: QUEUES.EVAL_OBJECTIONS,
+    routingKeys: [EVENT_TYPES.OBJECTION_PAID, EVENT_TYPES.OBJECTION_REFUNDED],
   });
 
   await scoringService.resumeIncompleteScoringJobs('worker-startup-recovery');
@@ -136,6 +145,25 @@ async function main() {
         consumerName: 'evaluation-scoring-worker',
       },
     });
+  });
+
+  await rabbit.consume(QUEUES.EVAL_OBJECTIONS, config.WORKER_PREFETCH, async (envelope) => {
+    if (envelope.eventType === EVENT_TYPES.OBJECTION_PAID) {
+      const payload = objectionPaidPayloadSchema.parse(envelope.payload);
+      await objectionService.markObjectionPaid({
+        eventId: envelope.eventId,
+        payload,
+      });
+      return;
+    }
+    if (envelope.eventType === EVENT_TYPES.OBJECTION_REFUNDED) {
+      const payload = objectionRefundedPayloadSchema.parse(envelope.payload);
+      await objectionService.markObjectionRefunded({
+        eventId: envelope.eventId,
+        payload,
+      });
+      return;
+    }
   });
 
   logger.info({ prefetch: config.WORKER_PREFETCH }, 'evaluation-worker started');

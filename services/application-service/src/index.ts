@@ -5,10 +5,13 @@ import {
   createRedisClient,
   createS3Client,
   ensureS3BucketExists,
+  EVENT_TYPES,
   getS3ObjectBuffer,
   InjectableClock,
+  objectionUpheldPayloadSchema,
   OutboxRelay,
   putS3Object,
+  QUEUES,
   RabbitClient,
   registerGracefulShutdown,
 } from '@parikshahub/shared';
@@ -82,6 +85,35 @@ async function main() {
   const server = app.listen(config.PORT, () => {
     logger.info({ port: config.PORT }, 'application-service listening');
   });
+
+  await rabbit.ensureQueue({
+    queue: QUEUES.APP_OBJECTION_REFUND,
+    routingKeys: [EVENT_TYPES.OBJECTION_UPHELD],
+  });
+
+  await rabbit.consume(
+    QUEUES.APP_OBJECTION_REFUND,
+    5,
+    async (envelope) => {
+      if (envelope.eventType === EVENT_TYPES.OBJECTION_UPHELD) {
+        const payload = objectionUpheldPayloadSchema.parse(envelope.payload);
+        const outcome = await paymentService.processObjectionUpheldRefund({
+          eventId: envelope.eventId,
+          correlationId: envelope.correlationId,
+          payload,
+        });
+        logger.info(
+          {
+            eventId: envelope.eventId,
+            objectionId: payload.objectionId,
+            outcome: outcome.outcome,
+          },
+          'Processed objection upheld refund event',
+        );
+      }
+    },
+    { maxRetries: 4 },
+  );
 
   registerGracefulShutdown(logger, async () => {
     outboxRelay.stop();

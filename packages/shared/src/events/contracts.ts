@@ -10,7 +10,9 @@ export const QUEUES = {
   EXAM_ADMIT_CARD: 'q.exam.admit-card',
   EVAL_SHEET_INGESTION: 'q.eval.sheet-ingestion',
   EVAL_SCORING: 'q.eval.scoring',
+  EVAL_OBJECTIONS: 'q.eval.objections',
   RESULT_PROJECTION: 'q.result.projection',
+  APP_OBJECTION_REFUND: 'q.app.objection-refund',
   NOTIFY_DISPATCH: 'q.notify.dispatch',
   NOTIFY_DEPARTMENT: 'q.notify.department',
   SYSTEM_SMOKE: 'q.system.smoke',
@@ -31,7 +33,9 @@ export const EVENT_TYPES = {
   SCORING_COMPLETED: 'evaluation.scoring.completed',
   RESULT_PUBLISHED: 'result.published',
   RESULT_REVISED: 'result.revised',
+  OBJECTION_PAID: 'application.objection.paid',
   OBJECTION_UPHELD: 'evaluation.objection.upheld',
+  OBJECTION_REFUNDED: 'application.objection.refunded',
 } as const;
 
 export const PRIORITY_LEVELS = {
@@ -41,6 +45,7 @@ export const PRIORITY_LEVELS = {
 } as const;
 
 export const EXAM_FEE_INR = 500;
+export const OBJECTION_FEE_INR = 100;
 export const WAIVER_ELIGIBLE_CATEGORIES = ['SC', 'ST', 'PWD'] as const;
 
 export const smokePingPayloadSchema = z.object({
@@ -139,6 +144,47 @@ export const scoringCompletedPayloadSchema = z.object({
   answerKeyVersions: z.record(z.string(), z.number().int().positive()),
 });
 
+export const objectionPaidPayloadSchema = z.object({
+  objectionPaymentId: z.string().uuid(),
+  objectionId: z.string().uuid(),
+  candidateId: z.string().uuid(),
+  amountInr: z.number().int().positive(),
+  merchantTxnRef: z.string().min(1),
+  gatewayTxnId: z.string().min(1),
+  paidAt: z.string().datetime(),
+});
+
+export const objectionUpheldPayloadSchema = z.object({
+  objectionId: z.string().uuid(),
+  candidateId: z.string().uuid(),
+  answerKeyId: z.string().uuid(),
+  scope: z.string().min(1),
+  shiftCode: z.string().min(1),
+  questionNo: z.number().int().min(1).max(150),
+  proposedAnswer: z.string().min(1),
+  resolvedBy: z.string().min(1),
+  resolvedAt: z.string().datetime(),
+});
+
+export const objectionRefundedPayloadSchema = z.object({
+  objectionRefundId: z.string().uuid(),
+  objectionId: z.string().uuid(),
+  candidateId: z.string().uuid(),
+  amountInr: z.number().int().positive(),
+  merchantRefundRef: z.string().min(1),
+  gatewayRefundId: z.string().min(1),
+  refundedAt: z.string().datetime(),
+});
+
+export const resultPublishedPayloadSchema = z.object({
+  publicationRunId: z.string().uuid(),
+  scope: z.string().min(1),
+  normalisationRunId: z.string().uuid(),
+  normalisationVersion: z.number().int().positive(),
+  totalCandidates: z.number().int().min(0),
+  publishedAt: z.string().datetime(),
+});
+
 export type SmokePingPayload = z.infer<typeof smokePingPayloadSchema>;
 export type ApplicationPaymentConfirmedPayload = z.infer<
   typeof applicationPaymentConfirmedPayloadSchema
@@ -151,3 +197,7 @@ export type CentreCancelledPayload = z.infer<typeof centreCancelledPayloadSchema
 export type SheetIngestedPayload = z.infer<typeof sheetIngestedPayloadSchema>;
 export type AnswerKeyRevisedPayload = z.infer<typeof answerKeyRevisedPayloadSchema>;
 export type ScoringCompletedPayload = z.infer<typeof scoringCompletedPayloadSchema>;
+export type ObjectionPaidPayload = z.infer<typeof objectionPaidPayloadSchema>;
+export type ObjectionUpheldPayload = z.infer<typeof objectionUpheldPayloadSchema>;
+export type ObjectionRefundedPayload = z.infer<typeof objectionRefundedPayloadSchema>;
+export type ResultPublishedPayload = z.infer<typeof resultPublishedPayloadSchema>;

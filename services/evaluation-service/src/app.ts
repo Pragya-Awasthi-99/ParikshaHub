@@ -7,11 +7,13 @@ import {
   type ReadinessCheck,
   requireAuthRoles,
   requireTestControlAuth,
+  resolveRequestAuth,
   type TestControlConfig,
 } from '@parikshahub/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { EvalDomainError, SheetIngestionService } from './ingestion-service';
+import type { ObjectionService } from './objection-service';
 import type { ScoringAndNormalisationService } from './scoring-service';
 
 export interface EvaluationAppDeps {
@@ -22,6 +24,7 @@ export interface EvaluationAppDeps {
   jwtSecret?: string;
   ingestionService?: SheetIngestionService;
   scoringService?: ScoringAndNormalisationService;
+  objectionService?: ObjectionService;
 }
 
 const initBatchSchema = z.object({
@@ -418,6 +421,156 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
       asyncRoute(async (req, res) => {
         const exported = await scoring.exportNormalisationRunForPublication(req.params.runId!);
         res.json(exported);
+      }),
+    );
+  }
+
+  if (deps.objectionService) {
+    const objections = deps.objectionService;
+    const objReadAuth = requireAuthRoles(
+      ['CANDIDATE', 'CONTROLLER', 'EVALUATOR'],
+      jwtSecret,
+      deps.testControls,
+    );
+    const objEvalAuth = requireAuthRoles(['CONTROLLER', 'EVALUATOR'], jwtSecret, deps.testControls);
+    const objInternalAuth = requireTestControlAuth(deps.testControls);
+
+    app.post(
+      '/api/v1/evaluation/objections',
+      objReadAuth,
+      asyncRoute(async (req, res) => {
+        const schema = z.object({
+          answerKeyId: z.string().uuid().optional(),
+          scope: z.string().min(1).optional(),
+          shiftCode: z.string().min(1).optional(),
+          candidateId: z.string().uuid().optional(),
+          rollNumber: z.string().min(3),
+          questionNo: z.number().int().min(1).max(150),
+          proposedAnswer: z.enum(['A', 'B', 'C', 'D']),
+          rationale: z.string().min(3).max(2000),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+        const candidateId =
+          claims?.role === 'CANDIDATE'
+            ? claims.candidateId
+            : parsed.data.candidateId ?? claims?.candidateId;
+        if (!candidateId) {
+          res.status(400).json({ error: 'candidateId is required' });
+          return;
+        }
+        const result = await objections.submitObjection({
+          ...parsed.data,
+          candidateId,
+        });
+        res.status(result.deduplicated ? 200 : 201).json(result);
+      }),
+    );
+
+    app.get(
+      '/api/v1/evaluation/objections',
+      objReadAuth,
+      asyncRoute(async (req, res) => {
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+        const candidateId =
+          claims?.role === 'CANDIDATE'
+            ? claims.candidateId
+            : typeof req.query.candidateId === 'string'
+              ? req.query.candidateId
+              : undefined;
+        const result = await objections.listObjections({
+          scope: typeof req.query.scope === 'string' ? req.query.scope : undefined,
+          shiftCode: typeof req.query.shiftCode === 'string' ? req.query.shiftCode : undefined,
+          status: typeof req.query.status === 'string' ? req.query.status : undefined,
+          candidateId,
+          page: req.query.page ? Number(req.query.page) : 1,
+          limit: req.query.limit ? Number(req.query.limit) : 25,
+        });
+        res.json(result);
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/objections/:objectionId/resolve',
+      objEvalAuth,
+      asyncRoute(async (req, res) => {
+        const schema = z.object({
+          decision: z.enum(['UPHELD', 'REJECTED']),
+          resolutionNote: z.string().min(2).max(1000).default('Evaluated by panel'),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const claims = auth.authenticated && auth.via === 'jwt' ? auth.claims : undefined;
+        const resolvedBy = claims?.email ?? 'controller@parikshahub.test';
+        const result = await objections.resolveObjection({
+          objectionId: req.params.objectionId!,
+          decision: parsed.data.decision,
+          resolutionNote: parsed.data.resolutionNote,
+          resolvedBy,
+          correlationId: getCorrelationId() ?? 'unknown',
+        });
+        res.json(result);
+      }),
+    );
+
+    app.post(
+      '/api/v1/evaluation/answer-keys/revise-from-upheld',
+      objEvalAuth,
+      asyncRoute(async (req, res) => {
+        if (!deps.scoringService) {
+          res.status(503).json({ error: 'Scoring service unavailable' });
+          return;
+        }
+        const schema = z.object({
+          scope: z.string().min(1).default('GLOBAL'),
+          shiftCode: z.string().min(1),
+          revisionReason: z.string().min(3).max(500).default('Applied upheld answer key objections'),
+          chunkSize: z.number().int().positive().max(25000).optional(),
+          chunkDelayMs: z.number().int().min(0).max(2000).optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const result = await objections.reviseAnswerKeyFromUpheld({
+          ...parsed.data,
+          correlationId: getCorrelationId() ?? 'unknown',
+          scoringService: deps.scoringService,
+        });
+        res.status(201).json(result);
+      }),
+    );
+
+    app.post(
+      '/internal/evaluation/objections/bulk',
+      objInternalAuth,
+      asyncRoute(async (req, res) => {
+        const schema = z.object({
+          scope: z.string().min(1).default('GLOBAL'),
+          shiftCode: z.string().min(1),
+          answerKeyId: z.string().uuid(),
+          count: z.number().int().positive().max(50000),
+          seed: z.number().int().optional(),
+          paid: z.boolean().optional(),
+        });
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const out = await objections.bulkSeedObjections(parsed.data);
+        res.status(201).json(out);
       }),
     );
   }

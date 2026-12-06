@@ -194,4 +194,95 @@ describe('simulators foundation and payment gateway', () => {
       evalServer.close();
     }
   });
+
+  it('enforces single-refund idempotency and simulated transient refund faults', async () => {
+    const app = makeApp();
+    await request(app)
+      .patch('/internal/faults')
+      .set('x-test-control-token', token)
+      .send({ payment: { failFirstRefundAttempt: true } });
+
+    const first = await request(app).post('/simulators/payment/refund').send({
+      objectionId: 'obj-1',
+      merchantRefundRef: 'RFD-OBJ-1',
+      candidateId: 'cand-1',
+      amountInr: 100,
+    });
+    expect(first.status).toBe(503);
+
+    const second = await request(app).post('/simulators/payment/refund').send({
+      objectionId: 'obj-1',
+      merchantRefundRef: 'RFD-OBJ-1',
+      candidateId: 'cand-1',
+      amountInr: 100,
+    });
+    expect(second.status).toBe(200);
+    expect(second.body.refundCount).toBe(1);
+    expect(second.body.idempotentReplay).toBe(false);
+
+    const replay = await request(app).post('/simulators/payment/refund').send({
+      objectionId: 'obj-1',
+      merchantRefundRef: 'RFD-OBJ-1',
+      candidateId: 'cand-1',
+      amountInr: 100,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body.refundCount).toBe(1);
+    expect(replay.body.idempotentReplay).toBe(true);
+    expect(replay.body.gatewayRefundId).toBe(second.body.gatewayRefundId);
+
+    const ledger = await request(app)
+      .get('/simulators/payment/refunds?objectionId=obj-1')
+      .set('x-test-control-token', token);
+    expect(ledger.status).toBe(200);
+    expect(ledger.body.totalRefunds).toBe(1);
+  });
+
+  it('enforces SMS rate limits (429), silent drops (202 without caller leak), and delayed WhatsApp receipts', async () => {
+    const app = makeApp();
+    await request(app)
+      .patch('/internal/faults')
+      .set('x-test-control-token', token)
+      .send({ sms: { rateLimitPerSec: 2, silentDropRate: 1 }, whatsapp: { receiptDelayMs: 5 } });
+
+    const sms1 = await request(app).post('/simulators/sms/send').send({
+      to: '9876543210',
+      message: 'Test 1',
+      candidateId: 'cand-1',
+    });
+    const sms2 = await request(app).post('/simulators/sms/send').send({
+      to: '9876543211',
+      message: 'Test 2',
+      candidateId: 'cand-2',
+    });
+    const sms3 = await request(app).post('/simulators/sms/send').send({
+      to: '9876543212',
+      message: 'Test 3',
+      candidateId: 'cand-3',
+    });
+    expect(sms1.status).toBe(202);
+    expect(sms1.body.accepted).toBe(true);
+    expect(sms2.status).toBe(202);
+    expect(sms3.status).toBe(429);
+
+    const receipts = await request(app)
+      .post('/simulators/sms/receipts/query')
+      .send({ messageIds: [sms1.body.providerMessageId, sms2.body.providerMessageId] });
+    expect(receipts.status).toBe(200);
+    expect(receipts.body.receipts.map((r: { status: string }) => r.status)).toEqual([
+      'PENDING',
+      'PENDING',
+    ]);
+
+    const wa = await request(app).post('/simulators/whatsapp/send').send({
+      to: '9876543210',
+      message: 'WhatsApp fallback',
+      candidateId: 'cand-1',
+    });
+    expect(wa.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 20));
+    const waStatus = await request(app).get(`/simulators/whatsapp/status/${wa.body.providerMessageId}`);
+    expect(waStatus.status).toBe(200);
+    expect(waStatus.body.status).toBe('DELIVERED');
+  });
 });
