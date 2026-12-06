@@ -35,11 +35,13 @@ Every message uses the versioned envelope:
 | Queue | Routing Keys | Priority Support | Consumer Worker |
 |---|---|---|---|
 | `q.exam.allocation` | `application.payment.confirmed`, `examination.centre.cancelled` | Standard | `examination-worker` |
-| `q.exam.admit-card` | `examination.admit-card.requested`, `application.photo.updated` | `x-max-priority: 10` | `examination-worker` |
-| `q.eval.sheet-ingestion` | `evaluation.sheet.ingested`, `examination.attendance.recorded` | Standard | `evaluation-worker` |
-| `q.eval.scoring` | `evaluation.answer-key.revised` | Standard | `evaluation-worker` |
+| `q.exam.admit-card` | `examination.admit-card.requested`, `application.photo.updated` | `x-max-priority: 10` (priority `9` urgent, `1` bulk) | `examination-worker` |
+| `q.eval.sheet-ingestion` | `evaluation.sheet.ingested`, `examination.attendance.recorded` | `maxRetries: 2`, `.permanent` DLQ | `evaluation-worker` |
+| `q.eval.scoring` | `evaluation.answer-key.revised` | Chunked resumable scoring | `evaluation-worker` |
+| `q.eval.objections` | `application.objection.paid`, `application.objection.refunded` | Standard | `evaluation-worker` |
+| `q.app.objection-refund` | `evaluation.objection.upheld` | `maxRetries: 4` | `application-service` |
 | `q.result.projection` | `evaluation.scoring.completed`, `evaluation.answer-key.revised` | Standard | `result-service` |
-| `q.notify.dispatch` | `examination.admit-card.issued`, `result.published`, `result.revised` | Standard | `notification-worker` |
+| `q.notify.dispatch` | `examination.admit-card.issued`, `examination.centre.cancelled`, `result.published`, `result.revised` | `maxRetries: 5` + WhatsApp fallback sweep | `notification-worker` |
 | `q.notify.department` | `result.published`, `result.revised` | Standard | `notification-worker` |
 
 ## 4. Published Event Schemas

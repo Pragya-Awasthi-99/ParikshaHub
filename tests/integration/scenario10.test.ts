@@ -114,7 +114,11 @@ async function waitForAllIngested(centreCode: string, expected: number) {
   throw new Error(`Timed out waiting for sheets ingested at ${centreCode}`);
 }
 
-async function waitForNormVersion(scope: string, version: number, authToken: string) {
+async function waitForNormStage(
+  scope: string,
+  stage: 'PROVISIONAL' | 'REVISED',
+  authToken: string,
+) {
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
     const res = await fetch(
@@ -123,12 +127,12 @@ async function waitForNormVersion(scope: string, version: number, authToken: str
     );
     if (res.status === 200) {
       const body = (await res.json()) as { items: Array<{ version: number; stage: string }> };
-      const match = body.items.find((r) => r.version === version);
+      const match = body.items.find((r) => r.stage === stage);
       if (match) return match;
     }
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`Timed out waiting for NormalisationRun v${version} in ${scope}`);
+  throw new Error(`Timed out waiting for NormalisationRun stage=${stage} in ${scope}`);
 }
 
 async function waitForResultStaged(scope: string, normVersion: number, authToken: string) {
@@ -401,9 +405,9 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     expect(pk1.status).toBe(201);
     expect(pk2.status).toBe(201);
 
-    const normV1 = await waitForNormVersion(scope, 1, ctrlAuth.token);
+    const normV1 = await waitForNormStage(scope, 'PROVISIONAL', ctrlAuth.token);
     expect(normV1.stage).toBe('PROVISIONAL');
-    await waitForResultStaged(scope, 1, ctrlAuth.token);
+    await waitForResultStaged(scope, normV1.version, ctrlAuth.token);
 
     // 5. Unpublished isolation checks:
     const forgedRolePreview = await fetch(
@@ -476,9 +480,9 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     });
     expect(rk2.status).toBe(201);
 
-    const normV2 = await waitForNormVersion(scope, 2, ctrlAuth.token);
+    const normV2 = await waitForNormStage(scope, 'REVISED', ctrlAuth.token);
     expect(normV2.stage).toBe('REVISED');
-    await waitForResultStaged(scope, 2, ctrlAuth.token);
+    await waitForResultStaged(scope, normV2.version, ctrlAuth.token);
 
     // 8. Independent oracle comparison against admin merit preview v1 & v2
     const applyChanges = (
@@ -513,7 +517,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
 
     // Check previous version v1 is preserved unchanged
     const previewV1Res = await fetch(
-      `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=1`,
+      `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=${normV1.version}`,
       { headers: ctrlHeaders },
     );
     expect(previewV1Res.status).toBe(200);
@@ -524,9 +528,9 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
       previewV1.items.map((x) => ({ rollNumber: x.rollNumber, raw: x.rawMarks, norm: x.normalisedMarks })),
     ).toEqual(expectedProvOracle.map((x) => ({ rollNumber: x.rollNumber, raw: x.raw, norm: x.normalised })));
 
-    // Check revised version v2 matches independent oracle
+    // Check revised final version matches independent oracle
     const previewV2Res = await fetch(
-      `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=2`,
+      `${EVAL_URL}/api/v1/evaluation/admin/merit-preview?scope=${encodeURIComponent(scope)}&version=${normV2.version}`,
       { headers: ctrlHeaders },
     );
     expect(previewV2Res.status).toBe(200);
@@ -544,7 +548,7 @@ describe('Scenario 10: Revised answer key, re-scoring, normalisation & publicati
     ).toEqual(
       expectedRevOracle.map((x, idx) => ({ rollNumber: x.rollNumber, raw: x.raw, norm: x.normalised, rank: idx + 1 })),
     );
-    expect(previewV2.items.every((x) => x.provenance.keyVersion === 2 && x.provenance.normalisationVersion === 2 && x.provenance.s3Key.includes(x.rollNumber))).toBe(true);
+    expect(previewV2.items.every((x) => x.provenance.keyVersion === 2 && x.provenance.normalisationVersion === normV2.version && x.provenance.s3Key.includes(x.rollNumber))).toBe(true);
 
     // Verify per-question explanations on realRoll
     const diffRes = await fetch(

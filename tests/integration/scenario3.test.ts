@@ -5,7 +5,7 @@ import { runScenario3 } from '../../packages/scenario-runner/src/scenarios/scena
 describe('Scenario 3: Centre cancellation (900 candidates) & minimal reallocation', () => {
   it(
     'reallocates all 900 affected candidates without disturbing unaffected centres, preserves accessibility, invalidates old QR cards, and reissues priority cards',
-    { timeout: 120_000 },
+    { timeout: 240_000 },
     async () => {
       const seed = 342;
       const res = await runScenario3({

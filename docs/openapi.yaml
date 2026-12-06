@@ -576,3 +576,78 @@ paths:
       responses:
         "200":
           description: Ingestion counts including INGESTED, REQUIRES_REVIEW, and CORRUPT sheets
+  /api/v1/examination/centres/{centreId}/cancel:
+    post:
+      summary: Cancel an examination centre and reallocate affected candidates preserving capacity and accessibility (CONTROLLER)
+      responses:
+        "200":
+          description: Cancellation run summary with reallocatedCount and reissuedCardsCount
+  /api/v1/examination/admit-cards/regenerate/{applicationId}:
+    post:
+      summary: Trigger priority-9 urgent admit card regeneration for a single candidate (CONTROLLER / system)
+      responses:
+        "200":
+          description: Queued priority-9 regeneration job
+  /api/v1/evaluation/objections:
+    post:
+      summary: Submit an answer key question objection (CANDIDATE / staff JWT)
+      responses:
+        "201":
+          description: Created objection awaiting ₹100 payment
+    get:
+      summary: List paginated answer key objections scoped to candidate or evaluator
+      responses:
+        "200":
+          description: Paginated objection records
+  /api/v1/payments/objections/{objectionId}/pay:
+    post:
+      summary: Pay ₹100 objection fee idempotently with duplicate-capture protection
+      responses:
+        "201":
+          description: ₹100 objection payment captured
+        "200":
+          description: Deduplicated replay of captured payment
+  /api/v1/evaluation/objections/{objectionId}/resolve:
+    post:
+      summary: Uphold or reject a paid objection (upheld emits OBJECTION_UPHELD single refund event)
+      responses:
+        "200":
+          description: Updated objection resolution
+  /api/v1/evaluation/answer-keys/revise-from-upheld:
+    post:
+      summary: Apply all upheld objections for a scope/shift into a Revised Final Answer Key and trigger re-scoring
+      responses:
+        "201":
+          description: Revised answer key and chunked re-scoring job created
+  /api/v1/evaluation/alerts:
+    get:
+      summary: List corrupt OMR sheet operator alerts (EVALUATOR / CONTROLLER)
+      responses:
+        "200":
+          description: Operator alerts list
+  /api/v1/evaluation/alerts/{alertId}/acknowledge:
+    post:
+      summary: Acknowledge a corrupt OMR operator alert
+      responses:
+        "200":
+          description: Alert acknowledged
+  /api/v1/results/publications/publish:
+    post:
+      summary: Publish or schedule (publishAt) final REVISED results after cohort completeness check
+      responses:
+        "200":
+          description: Publication run PUBLISHED or SCHEDULED
+        "409":
+          description: Provisional stage or cohort completeness mismatch
+  /api/v1/notifications/deliveries:
+    get:
+      summary: List paginated NotificationDelivery audit records (candidate-scoped for CANDIDATE, global for staff)
+      responses:
+        "200":
+          description: Notification deliveries list
+  /api/v1/notifications/summary:
+    get:
+      summary: Notification delivery channel/status summary and 900k SMS SLA capacity analysis (CONTROLLER / EVALUATOR)
+      responses:
+        "200":
+          description: Notification metrics and capacity analysis

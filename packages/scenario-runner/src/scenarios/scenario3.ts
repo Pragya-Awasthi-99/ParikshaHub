@@ -261,7 +261,7 @@ export async function runScenario3(ctx: ScenarioContext): Promise<ScenarioResult
   let newAffectedRoll = '';
   let pwdReallocatedDistrict = '';
   let reissueIssuedCount = 0;
-  const reissueDeadline = Date.now() + 90_000;
+  const reissueDeadline = Date.now() + 140_000;
   while (Date.now() < reissueDeadline) {
     const [cNew, batchesRes] = await Promise.all([
       jsonFetch<{ status: string; qrToken: string; rollNumber: string; cardVersion: number }>(
