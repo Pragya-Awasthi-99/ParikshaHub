@@ -14,6 +14,8 @@ import {
   QUEUES,
   RabbitClient,
   registerGracefulShutdown,
+  resolveInternalServiceToken,
+  warnIfInsecureProductionConfig,
 } from '@parikshahub/shared';
 import { buildApplicationApp } from './app';
 import { AuthService } from './auth-service';
@@ -25,6 +27,7 @@ import { ApplicationPaymentService } from './payment-service';
 async function main() {
   const config = loadConfig();
   const logger = createLogger('application-service', config.LOG_LEVEL);
+  warnIfInsecureProductionConfig(config, logger);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const s3 = createS3Client({
@@ -59,7 +62,15 @@ async function main() {
   );
 
   const authService = new AuthService(prisma, logger, config.AUTH_JWT_SECRET);
-  await authService.ensureSyntheticDemoAccounts();
+  if (config.SEED_DEMO_ACCOUNTS) {
+    await authService.ensureSyntheticDemoAccounts();
+  }
+
+  const internalServiceToken = resolveInternalServiceToken({
+    internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
+    testControlToken: config.TEST_CONTROL_TOKEN,
+    jwtSecret: config.AUTH_JWT_SECRET,
+  });
 
   const app = buildApplicationApp({
     logger,
@@ -67,6 +78,7 @@ async function main() {
     paymentService,
     authService,
     jwtSecret: config.AUTH_JWT_SECRET,
+    internalServiceToken,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

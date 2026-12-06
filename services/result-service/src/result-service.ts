@@ -63,7 +63,7 @@ export class HttpEvaluationExporter implements EvaluationExporter {
   async fetchNormalisationRun(runId: string): Promise<ExportedNormalisationResponse> {
     const headers: Record<string, string> = {};
     if (this.internalToken) {
-      headers['x-test-control-token'] = this.internalToken;
+      headers['x-internal-service-token'] = this.internalToken;
     }
     const res = await fetch(
       `${this.evaluationUrl.replace(/\/$/, '')}/internal/evaluation/normalisation-runs/${runId}/export`,

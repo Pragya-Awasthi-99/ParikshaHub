@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ClipboardCheck,
-  FileCheck2,
-  FlaskConical,
+  ArrowRight,
   RefreshCw,
   ScanLine,
   ShieldAlert,
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useToast } from '../components/ToastContext';
 import { apiJson, formatIst } from '../lib/api';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
   AlertBanner,
   EmptyState,
   PaginationBar,
-  SectionTabs,
   StatCard,
   StatusBadge,
 } from '../components/UiPrimitives';
 
-type ScanTab = 'ingestion' | 'batches' | 'sheets' | 'simulator';
+type ScanTab = 'overview' | 'ingestion' | 'batches' | 'sheets' | 'simulator';
 
 interface CentreItem {
   id: string;
@@ -73,6 +71,14 @@ interface EvalOverview {
   uploadedSheets: number;
 }
 
+const TAB_TITLES: Record<ScanTab, string> = {
+  overview: 'Overview',
+  ingestion: 'Sheet Ingestion',
+  batches: 'Batch Sessions',
+  sheets: 'Answer Sheets',
+  simulator: 'Testing Simulator',
+};
+
 async function sha256HexFromBytes(bytes: Uint8Array): Promise<string> {
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const hashBuffer = await crypto.subtle.digest('SHA-256', buf);
@@ -82,29 +88,33 @@ async function sha256HexFromBytes(bytes: Uint8Array): Promise<string> {
 }
 
 function ingestionTone(status: string): 'success' | 'warning' | 'error' | 'info' | 'neutral' {
-  if (status === 'INGESTED') return 'success';
+  if (status === 'INGESTED' || status === 'COMPLETED') return 'success';
   if (status === 'REQUIRES_REVIEW' || status === 'INTERRUPTED' || status === 'UPLOADED') return 'warning';
   if (status === 'CORRUPT' || status === 'FAILED') return 'error';
   if (status === 'DEDUPLICATED_CROSS_BATCH' || status === 'DEDUPLICATED_IN_BATCH') return 'info';
   return 'neutral';
 }
 
+function formatStatusLabel(status: string): string {
+  if (status === 'REQUIRES_REVIEW') return 'Needs Review';
+  return status.replace(/_/g, ' ');
+}
+
 export function ScanningHubDashboardPage() {
-  const { user, loading } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const toast = useToast();
+
   const rawTab = searchParams.get('tab');
   const tab: ScanTab =
-    rawTab === 'batches' || rawTab === 'sheets' || rawTab === 'simulator' ? rawTab : 'ingestion';
-
-  function selectTab(next: ScanTab) {
-    setSearchParams(next === 'ingestion' ? {} : { tab: next });
-  }
+    rawTab === 'ingestion' || rawTab === 'batches' || rawTab === 'sheets' || rawTab === 'simulator'
+      ? rawTab
+      : 'overview';
 
   const [centres, setCentres] = useState<CentreItem[]>([]);
   const [selectedCentre, setSelectedCentre] = useState('');
   const [selectedShift, setSelectedShift] = useState('SHIFT_1');
 
-  // Paginated server-side allocation lookup (removes 500-record ceiling)
   const [eligibleRolls, setEligibleRolls] = useState<string[]>([]);
   const [rollTotal, setRollTotal] = useState(0);
   const [rollPage, setRollPage] = useState(1);
@@ -113,11 +123,10 @@ export function ScanningHubDashboardPage() {
   const [examScope, setExamScope] = useState('GLOBAL');
   const [batchKey, setBatchKey] = useState(`BATCH-${new Date().toISOString().slice(0, 10)}-01`);
 
-  // Simulator fault controls (isolated under Simulator tab)
+  // Isolated simulator testing controls
   const [abortAfterSheets, setAbortAfterSheets] = useState('');
   const [useChunkedTransfer, setUseChunkedTransfer] = useState(false);
 
-  // Manual file upload state
   const [manualRoll, setManualRoll] = useState('');
   const [manualFileStatus, setManualFileStatus] = useState('');
 
@@ -127,8 +136,6 @@ export function ScanningHubDashboardPage() {
   const [searchRoll, setSearchRoll] = useState('');
 
   const [busy, setBusy] = useState(false);
-  const [busyMsg, setBusyMsg] = useState('');
-  const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
 
   const loadData = useCallback(async () => {
@@ -152,7 +159,7 @@ export function ScanningHubDashboardPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading scanning hub state');
     }
-  }, [user, selectedCentre]);
+  }, [user?.role, selectedCentre]);
 
   useEffect(() => {
     void loadData();
@@ -181,22 +188,18 @@ export function ScanningHubDashboardPage() {
         setRollTotal(0);
         setManualRoll('');
       });
-  }, [selectedCentre, selectedShift, rollPage]);
+  }, [user?.role, selectedCentre, selectedShift, rollPage]);
 
   async function runSimulatorBatch(options: {
     targetHub: string;
     targetBatchKey: string;
     abortCount: number | null;
-    label: string;
   }) {
     if (!selectedCentre) {
-      setStatusMsg('');
-      setError('Select an active examination centre first.');
+      setError('Select an examination centre first.');
       return;
     }
     setError('');
-    setStatusMsg('');
-    setBusyMsg(`${options.label}...`);
     setBusy(true);
     try {
       const res = await fetch('/simulators/scanning-hub/upload-batch', {
@@ -223,24 +226,21 @@ export function ScanningHubDashboardPage() {
         duplicateOfBatchId?: string | null;
       };
       if (res.status === 503 && data.status === 'INTERRUPTED') {
-        setStatusMsg(
-          `INTERRUPTED (${data.interruptedReason}): uploaded ${data.uploadedRollNumbers?.length ?? 0}, remaining ${data.remainingRollNumbers?.length ?? 0}. Use "Resume Interrupted Batch" to continue without losing progress.`,
+        toast.showWarning(
+          `Batch paused (${data.interruptedReason}): uploaded ${data.uploadedRollNumbers?.length ?? 0}, remaining ${data.remainingRollNumbers?.length ?? 0}. Use Resume Interrupted Batch to continue.`,
         );
       } else if (!res.ok) {
-        setStatusMsg('');
         setError(data.error ?? `Upload failed with HTTP ${res.status}`);
       } else {
-        setStatusMsg(
-          `Batch ${options.targetBatchKey} COMPLETED: uploaded=${data.uploadedRollNumbers?.length ?? 0}, skipped=${data.skippedRollNumbers?.length ?? 0}, duplicate=${data.deduplicatedRollNumbers?.length ?? 0}${data.duplicateOfBatchId ? ` (Duplicate of ${data.duplicateOfBatchId.slice(0, 8)})` : ''}.`,
+        toast.showSuccess(
+          `Batch ${options.targetBatchKey} completed: ${data.uploadedRollNumbers?.length ?? 0} uploaded, ${data.skippedRollNumbers?.length ?? 0} resumed/skipped, ${data.deduplicatedRollNumbers?.length ?? 0} duplicate-safe.`,
         );
       }
-      await new Promise((r) => setTimeout(r, 450));
+      await new Promise((r) => setTimeout(r, 400));
       await loadData();
     } catch (err) {
-      setStatusMsg('');
       setError(err instanceof Error ? err.message : 'Batch upload error');
     } finally {
-      setBusyMsg('');
       setBusy(false);
     }
   }
@@ -249,8 +249,7 @@ export function ScanningHubDashboardPage() {
     const file = e.target.files?.[0];
     if (!file || !manualRoll) return;
     setError('');
-    setStatusMsg('');
-    setManualFileStatus(`Reading ${file.name}...`);
+    setManualFileStatus(`Uploading ${file.name}...`);
     setBusy(true);
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
@@ -288,14 +287,13 @@ export function ScanningHubDashboardPage() {
         body: JSON.stringify({}),
       });
 
-      setManualFileStatus(
-        `Uploaded ${manualRoll} (SHA-256 ${sha256.slice(0, 12)}..., outcome: ${up.outcome}). Non-grid PNGs will be marked REQUIRES_REVIEW by worker.`,
-      );
-      await new Promise((r) => setTimeout(r, 450));
+      setManualFileStatus(`Uploaded answer sheet for ${manualRoll} (${up.outcome}).`);
+      toast.showSuccess(`Answer sheet uploaded for ${manualRoll}.`);
+      await new Promise((r) => setTimeout(r, 400));
       await loadData();
     } catch (err) {
       setManualFileStatus('');
-      setError(err instanceof Error ? err.message : 'Manual sheet upload rejected');
+      setError(err instanceof Error ? err.message : 'Answer sheet upload rejected');
     } finally {
       setBusy(false);
     }
@@ -305,47 +303,97 @@ export function ScanningHubDashboardPage() {
     (s) => !searchRoll.trim() || s.rollNumber.toLowerCase().includes(searchRoll.toLowerCase()),
   );
 
+  const headerActions = (
+    <button type="button" className="ph-btn ph-btn-sm" onClick={() => void loadData()}>
+      <RefreshCw size={14} /> Refresh
+    </button>
+  );
+
   return (
     <ProtectedWorkspace
-      title="District Scanning Hub"
+      title={TAB_TITLES[tab]}
+      headerActions={headerActions}
       allowedRoles={['SCANNING_OPERATOR']}
-      portalName="District Scanning Hub Dashboard"
+      portalName="District Scanning Hub"
     >
-      <div className="ph-page-header">
-        <div>
-          <h1 className="ph-h1">District Scanning Hub</h1>
-          <p className="ph-subtitle">Standard answer-sheet ingestion operations with separated simulator &amp; fault-injection controls</p>
-        </div>
-        <button type="button" className="ph-btn" onClick={() => void loadData()}>
-          <RefreshCw size={15} /> Refresh Queues
-        </button>
-      </div>
-
-      <SectionTabs<ScanTab>
-        activeTab={tab}
-        onChange={selectTab}
-        tabs={[
-          { id: 'ingestion', label: 'Sheet Ingestion', icon: <ScanLine size={15} /> },
-          { id: 'batches', label: `Batch History (${batches.length})`, icon: <FileCheck2 size={15} /> },
-          { id: 'sheets', label: `Sheet Ledger (${filteredSheets.length})`, icon: <ClipboardCheck size={15} /> },
-          { id: 'simulator', label: 'Simulator & Fault Testing', icon: <FlaskConical size={15} /> },
-        ]}
-      />
-
       {error && <AlertBanner tone="error">{error}</AlertBanner>}
-      {busyMsg && <AlertBanner tone="info">{busyMsg}</AlertBanner>}
-      {statusMsg && <AlertBanner tone={statusMsg.startsWith('INTERRUPTED') ? 'warning' : 'success'}>{statusMsg}</AlertBanner>}
 
-      <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
-        <StatCard label="Upload Batches" value={overview?.totalBatches ?? 0} />
-        <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Out of ${overview?.totalSheets ?? 0} stored`} />
-        <StatCard label="Requires Review" value={overview?.requiresReviewSheets ?? 0} hint="Unsupported/unreadable OMR images" />
-        <StatCard label="Rejected / Corrupt" value={overview?.corruptSheets ?? 0} />
-      </div>
+      {tab === 'overview' && (
+        <>
+          <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
+            <StatCard label="Upload Batches" value={overview?.totalBatches ?? 0} />
+            <StatCard label="Ingested Sheets" value={overview?.ingestedSheets ?? 0} hint={`Out of ${overview?.totalSheets ?? 0} stored`} />
+            <StatCard label="Needs Review" value={overview?.requiresReviewSheets ?? 0} hint="Unreadable or non-standard scans" />
+            <StatCard label="Rejected / Corrupt" value={overview?.corruptSheets ?? 0} />
+          </div>
+
+          {((overview?.requiresReviewSheets ?? 0) > 0 || (overview?.corruptSheets ?? 0) > 0) && (
+            <AlertBanner tone="warning" title="Manual Review Required for Quarantined Scans">
+              {overview?.requiresReviewSheets ?? 0} sheet(s) flagged as needing review and {overview?.corruptSheets ?? 0} corrupt upload(s) are isolated without interrupting valid batches.
+            </AlertBanner>
+          )}
+
+          <div className="ph-grid ph-grid-2">
+            <section className="ph-panel-beige" style={{ marginBottom: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <div>
+                <h2 className="ph-h2">Scanning Operations</h2>
+                <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--color-text-muted)' }}>
+                  Upload scanned candidate answer sheets by examination centre and shift, inspect batch progress, or audit stored roll records.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <Link to="/scanning-hub?tab=ingestion" className="ph-btn ph-btn-primary ph-btn-sm">
+                  Upload Answer Sheets <ArrowRight size={14} />
+                </Link>
+                <Link to="/scanning-hub?tab=sheets" className="ph-btn ph-btn-sm">
+                  View Answer Sheets <ArrowRight size={14} />
+                </Link>
+              </div>
+            </section>
+
+            <section className="ph-card" style={{ marginBottom: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem' }}>
+                <h2 className="ph-h2" style={{ margin: 0 }}>Recent Upload Batches</h2>
+                <Link to="/scanning-hub?tab=batches" style={{ fontSize: '0.82rem', fontWeight: 600 }}>
+                  View All
+                </Link>
+              </div>
+              {batches.length === 0 ? (
+                <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--color-text-muted)' }}>
+                  No scanning batches recorded yet. Start by uploading sheets under Sheet Ingestion.
+                </p>
+              ) : (
+                <div className="ph-table-wrap">
+                  <table className="ph-table">
+                    <thead>
+                      <tr>
+                        <th>Batch Key</th>
+                        <th>Centre / Shift</th>
+                        <th>Status</th>
+                        <th>Ingested</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {batches.slice(0, 5).map((b) => (
+                        <tr key={b.id}>
+                          <td className="ph-mono">{b.batchKey}</td>
+                          <td className="ph-mono">{b.centreCode} / {b.shiftCode}</td>
+                          <td><StatusBadge tone={ingestionTone(b.effectiveStatus)}>{formatStatusLabel(b.effectiveStatus)}</StatusBadge></td>
+                          <td>{b.ingestedCount} / {b.expectedCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
 
       {tab === 'ingestion' && (
         <section className="ph-card">
-          <h2 className="ph-h2">Normal Scanning Operations — Eligible Candidates &amp; File Upload</h2>
+          <h2 className="ph-h2">Upload Candidate Answer Sheets</h2>
           <div className="ph-grid ph-grid-4">
             <label className="ph-field">
               <span className="ph-label">Examination Centre</span>
@@ -390,19 +438,19 @@ export function ScanningHubDashboardPage() {
           </div>
 
           <div className="ph-panel-beige" style={{ marginTop: '1rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-              <strong>Eligible Allocated Roll Numbers ({rollTotal} matching {selectedCentre || '—'} / {selectedShift})</strong>
+            <div style={{ marginBottom: '0.35rem' }}>
+              <strong>Allocated Roll Numbers ({rollTotal} in {selectedCentre || '—'} / {selectedShift})</strong>
             </div>
             <div className="ph-mono" style={{ fontSize: '0.78rem', maxHeight: 84, overflowY: 'auto' }}>
-              {eligibleRolls.length > 0 ? eligibleRolls.join(', ') : 'No active allocations found for selected centre and shift.'}
+              {eligibleRolls.length > 0 ? eligibleRolls.join(', ') : 'No active allocations found for the selected centre and shift.'}
             </div>
             <PaginationBar page={rollPage} limit={25} totalCount={rollTotal} onPageChange={setRollPage} />
           </div>
 
           <div style={{ paddingTop: '0.75rem', borderTop: '1px solid var(--color-border)' }}>
-            <h3 className="ph-h3">Manual Scanned Answer Sheet Upload (PNG / JPEG)</h3>
+            <h3 className="ph-h3">Single Sheet Upload (PNG / JPEG)</h3>
             <p style={{ fontSize: '0.84rem', color: 'var(--color-text-muted)', marginTop: 0 }}>
-              Upload a physical scan for an eligible roll number. Non-grid PNGs are quarantined safely as <span className="ph-mono">REQUIRES_REVIEW</span> without synthetic scoring.
+              Select an allocated roll number and attach a scanned OMR image. Unreadable or non-standard scans are isolated for manual review without affecting valid sheets.
             </p>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <select className="ph-select" style={{ maxWidth: 260 }} value={manualRoll} onChange={(e) => setManualRoll(e.target.value)}>
@@ -413,9 +461,15 @@ export function ScanningHubDashboardPage() {
                   </option>
                 ))}
               </select>
-              <label className="ph-btn ph-btn-primary ph-btn-sm">
+              <label className={`ph-btn ph-btn-primary ph-btn-sm${busy || !manualRoll ? ' disabled' : ''}`}>
                 <Upload size={14} /> Upload Image File
-                <input type="file" accept="image/png,image/jpeg" onChange={(e) => void handleManualSheetUpload(e)} style={{ display: 'none' }} />
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  disabled={busy || !manualRoll}
+                  onChange={(e) => void handleManualSheetUpload(e)}
+                  style={{ display: 'none' }}
+                />
               </label>
             </div>
             {manualFileStatus && (
@@ -427,9 +481,9 @@ export function ScanningHubDashboardPage() {
 
       {tab === 'batches' && (
         <section className="ph-card">
-          <h2 className="ph-h2">Upload Batch Session History ({batches.length})</h2>
+          <h2 className="ph-h2">Upload Batch Sessions ({batches.length})</h2>
           {batches.length === 0 ? (
-            <EmptyState title="No Upload Batches Yet" description="Upload answer sheets via Sheet Ingestion or run a simulated batch in the Simulator tab." />
+            <EmptyState title="No Upload Batches Yet" description="Upload candidate sheets under Sheet Ingestion to record a scanning batch." />
           ) : (
             <div className="ph-table-wrap">
               <table className="ph-table">
@@ -438,9 +492,9 @@ export function ScanningHubDashboardPage() {
                     <th>Batch Key / Hub</th>
                     <th>Centre / Shift</th>
                     <th>Status</th>
-                    <th>Uploaded / Expected</th>
+                    <th>Received / Expected</th>
                     <th>Stored</th>
-                    <th>Duplicate Hits</th>
+                    <th>Duplicates Skipped</th>
                     <th>Ingested / Review</th>
                     <th>Created (IST)</th>
                   </tr>
@@ -453,10 +507,10 @@ export function ScanningHubDashboardPage() {
                         <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>{b.hubCode} ({b.examScope})</div>
                       </td>
                       <td className="ph-mono">{b.centreCode} / {b.shiftCode}</td>
-                      <td><StatusBadge tone={ingestionTone(b.effectiveStatus)}>{b.effectiveStatus}</StatusBadge></td>
+                      <td><StatusBadge tone={ingestionTone(b.effectiveStatus)}>{formatStatusLabel(b.effectiveStatus)}</StatusBadge></td>
                       <td>{b.receivedCount} / {b.expectedCount}</td>
                       <td>{b.storedCount}</td>
-                      <td>{b.deduplicatedCount} sheets (batch hits: {b.duplicateBatchHits})</td>
+                      <td>{b.deduplicatedCount} sheets ({b.duplicateBatchHits} retries)</td>
                       <td>{b.ingestedCount} ok / {b.requiresReviewCount ?? 0} review</td>
                       <td>{formatIst(b.createdAt)}</td>
                     </tr>
@@ -471,11 +525,11 @@ export function ScanningHubDashboardPage() {
       {tab === 'sheets' && (
         <section className="ph-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <h2 className="ph-h2" style={{ margin: 0 }}>Answer Sheet Ingestion Ledger ({filteredSheets.length})</h2>
+            <h2 className="ph-h2" style={{ margin: 0 }}>Uploaded Answer Sheets ({filteredSheets.length})</h2>
             <input className="ph-input" style={{ maxWidth: 260 }} value={searchRoll} onChange={(e) => setSearchRoll(e.target.value)} placeholder="Search roll number..." />
           </div>
           {filteredSheets.length === 0 ? (
-            <EmptyState title="No Answer Sheets Found" description="Upload answer sheets via Sheet Ingestion or the Simulator tab." />
+            <EmptyState title="No Answer Sheets Found" description="Answer sheets uploaded for the selected centre appear here once received." />
           ) : (
             <div className="ph-table-wrap">
               <table className="ph-table">
@@ -484,9 +538,8 @@ export function ScanningHubDashboardPage() {
                     <th>Roll Number</th>
                     <th>Centre / Shift</th>
                     <th>Status</th>
-                    <th>Duplicate Attempts</th>
-                    <th>SHA-256 Digest</th>
-                    <th>RustFS S3 Key</th>
+                    <th>Duplicate Hits</th>
+                    <th>Verification Checksum</th>
                     <th>Ingested At (IST)</th>
                   </tr>
                 </thead>
@@ -495,10 +548,9 @@ export function ScanningHubDashboardPage() {
                     <tr key={s.id}>
                       <td className="ph-mono">{s.rollNumber}</td>
                       <td className="ph-mono">{s.centreCode} / {s.shiftCode}</td>
-                      <td><StatusBadge tone={ingestionTone(s.ingestionStatus)}>{s.ingestionStatus}</StatusBadge></td>
+                      <td><StatusBadge tone={ingestionTone(s.ingestionStatus)}>{formatStatusLabel(s.ingestionStatus)}</StatusBadge></td>
                       <td>{s.duplicateUploadCount}</td>
                       <td className="ph-mono">{s.imageSha256.slice(0, 14)}...</td>
-                      <td className="ph-mono" style={{ fontSize: '0.76rem' }}>{s.s3Key}</td>
                       <td>{formatIst(s.ingestedAt)}</td>
                     </tr>
                   ))}
@@ -511,28 +563,65 @@ export function ScanningHubDashboardPage() {
 
       {tab === 'simulator' && (
         <section className="ph-card" style={{ borderColor: 'var(--color-border-strong)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <h2 className="ph-h2" style={{ margin: 0 }}>Simulator &amp; Fault-Injection Controls (Scenario 7 Testing)</h2>
-            <StatusBadge tone="warning">Testing &amp; Operations Only</StatusBadge>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h2 className="ph-h2" style={{ margin: 0 }}>Verification &amp; Fault-Injection Simulator</h2>
+            <StatusBadge tone="warning">Testing &amp; Verification Only</StatusBadge>
           </div>
-          <AlertBanner tone="warning" title="Synthetic Batch Simulator">
-            Generates deterministic <span className="ph-mono">ParikshaHubOMR=grid-v1</span> PNGs for allocated candidates in <strong className="ph-mono">{selectedCentre || '—'}</strong> ({selectedShift}, scope <strong className="ph-mono">{examScope}</strong>) via server-paginated lookup (<span className="ph-mono">status=ACTIVE</span>) to verify network drops, byte-chunk resumption, and duplicate batch prevention.
+          <AlertBanner tone="warning" title="Separated Simulator Controls">
+            Generates synthetic OMR batches for allocated candidates in{' '}
+            <strong className="ph-mono">{selectedCentre || '—'}</strong> ({selectedShift}, scope{' '}
+            <strong className="ph-mono">{examScope}</strong>) to verify network drops, chunked uploads, and duplicate-safe batch resumption.
           </AlertBanner>
 
-          <div className="ph-grid ph-grid-2">
+          <div className="ph-grid ph-grid-2" style={{ marginBottom: '0.85rem' }}>
             <label className="ph-field">
-              <span className="ph-label">Idempotent Batch Key</span>
+              <span className="ph-label">Examination Centre</span>
+              <select
+                className="ph-select"
+                value={selectedCentre}
+                onChange={(e) => {
+                  setSelectedCentre(e.target.value);
+                  setRollPage(1);
+                }}
+              >
+                {centres.map((c) => (
+                  <option key={c.id} value={c.code}>
+                    {c.code} ({c.districtCode}) — {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ph-field">
+              <span className="ph-label">Shift / Scope</span>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <select
+                  className="ph-select"
+                  value={selectedShift}
+                  onChange={(e) => {
+                    setSelectedShift(e.target.value);
+                    setRollPage(1);
+                  }}
+                >
+                  <option value="SHIFT_1">SHIFT_1</option>
+                  <option value="SHIFT_2">SHIFT_2</option>
+                  <option value="SHIFT_3">SHIFT_3</option>
+                </select>
+                <input className="ph-input" value={examScope} onChange={(e) => setExamScope(e.target.value)} placeholder="Scope" />
+              </div>
+            </label>
+            <label className="ph-field">
+              <span className="ph-label">Simulator Batch Key</span>
               <input className="ph-input" value={batchKey} onChange={(e) => setBatchKey(e.target.value)} />
             </label>
             <label className="ph-field">
-              <span className="ph-label">Simulate Drop After N Sheets</span>
-              <input className="ph-input" value={abortAfterSheets} onChange={(e) => setAbortAfterSheets(e.target.value)} placeholder="Leave blank for full batch" />
+              <span className="ph-label">Simulate Network Drop After N Sheets</span>
+              <input className="ph-input" value={abortAfterSheets} onChange={(e) => setAbortAfterSheets(e.target.value)} placeholder="Leave blank for complete batch" />
             </label>
           </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '0.75rem', fontSize: '0.85rem' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem' }}>
             <input type="checkbox" checked={useChunkedTransfer} onChange={(e) => setUseChunkedTransfer(e.target.checked)} />
-            Enable Byte-Level Chunked Staging (PUT /chunks/:index + commit)
+            Enable byte-level chunked staging transfer
           </label>
 
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.95rem' }}>
@@ -545,11 +634,10 @@ export function ScanningHubDashboardPage() {
                   targetHub: hubCode,
                   targetBatchKey: batchKey,
                   abortCount: abortAfterSheets.trim() === '' ? null : Number(abortAfterSheets),
-                  label: 'Uploading simulated answer sheet batch',
                 })
               }
             >
-              <ScanLine size={15} /> {abortAfterSheets.trim() ? 'Start & Interrupt Batch' : 'Upload Generated Batch'}
+              <ScanLine size={15} /> {abortAfterSheets.trim() ? 'Start & Interrupt Batch' : 'Upload Simulated Batch'}
             </button>
             <button
               type="button"
@@ -560,7 +648,6 @@ export function ScanningHubDashboardPage() {
                   targetHub: hubCode,
                   targetBatchKey: batchKey,
                   abortCount: null,
-                  label: 'Resuming existing batch session',
                 })
               }
             >
@@ -575,7 +662,6 @@ export function ScanningHubDashboardPage() {
                   targetHub: `${hubCode}-DUP`,
                   targetBatchKey: `${batchKey}-DUP-${Date.now().toString().slice(-4)}`,
                   abortCount: null,
-                  label: 'Submitting duplicate batch from secondary hub',
                 })
               }
             >

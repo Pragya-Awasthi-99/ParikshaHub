@@ -80,7 +80,7 @@ export class NotificationService {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-test-control-token': this.options.testControlToken,
+              'x-internal-service-token': this.options.testControlToken,
             },
             body: JSON.stringify({ candidateIds: batch }),
             signal: AbortSignal.timeout(5000),
@@ -281,7 +281,7 @@ export class NotificationService {
     const resp = await fetch(
       `${this.options.resultUrl.replace(/\/$/, '')}/internal/results/publications/${params.payload.publicationRunId}/recipients`,
       {
-        headers: { 'x-test-control-token': this.options.testControlToken },
+        headers: { 'x-internal-service-token': this.options.testControlToken },
         signal: AbortSignal.timeout(10000),
       },
     );

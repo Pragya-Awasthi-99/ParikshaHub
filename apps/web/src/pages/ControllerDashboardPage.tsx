@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  ArrowRight,
   Ban,
-  Bell,
-  Building2,
-  CreditCard,
   Download,
   FileCheck2,
-  GitBranch,
-  LayoutDashboard,
   QrCode,
-  Receipt,
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useToast } from '../components/ToastContext';
 import { apiJson, formatIst } from '../lib/api';
 import { ProtectedWorkspace } from '../components/ProtectedWorkspace';
 import {
@@ -22,7 +18,6 @@ import {
   DistrictSelect,
   EmptyState,
   PaginationBar,
-  SectionTabs,
   StatCard,
   StatusBadge,
 } from '../components/UiPrimitives';
@@ -161,6 +156,15 @@ interface PaymentLedgerRow {
   };
 }
 
+const TAB_TITLES: Record<Tab, string> = {
+  overview: 'Overview',
+  centres: 'Centres & Shifts',
+  allocation: 'Seat Allocation',
+  'admit-cards': 'Admit Cards',
+  payments: 'Payment Ledger',
+  notifications: 'Notifications',
+};
+
 const DEFAULT_SHIFTS: ShiftDraft[] = [
   {
     shiftCode: 'SHIFT_1',
@@ -194,14 +198,16 @@ function formatSeatCapability(a: AllocationRecord): string {
   if (a.allocatedScribe) parts.push('Scribe Support');
   if (parts.length > 0) return parts.join(' + ');
   if (a.requiresGroundFloor || a.requiresScribe) {
-    return 'Accessibility Verification Pending';
+    return 'Accessibility Pending';
   }
-  return 'General Seat';
+  return 'Standard Seat';
 }
 
 export function ControllerDashboardPage() {
-  const { user, loading } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const toast = useToast();
+
   const rawTab = searchParams.get('tab');
   const tab: Tab =
     rawTab === 'centres' ||
@@ -212,17 +218,12 @@ export function ControllerDashboardPage() {
       ? rawTab
       : 'overview';
 
-  function selectTab(next: Tab) {
-    setSearchParams(next === 'overview' ? {} : { tab: next });
-  }
-
   const [appSummary, setAppSummary] = useState<AppSummary | null>(null);
   const [examOverview, setExamOverview] = useState<ExamOverview | null>(null);
   const [centres, setCentres] = useState<CentreItem[]>([]);
   const [runs, setRuns] = useState<AllocationRunItem[]>([]);
   const [batches, setBatches] = useState<AdmitCardBatch[]>([]);
 
-  // Search & pagination state
   const [centreSearch, setCentreSearch] = useState('');
   const [allocSearch, setAllocSearch] = useState('');
   const [allocShiftFilter, setAllocShiftFilter] = useState('');
@@ -240,18 +241,15 @@ export function ControllerDashboardPage() {
   const [payItems, setPayItems] = useState<PaymentLedgerRow[]>([]);
   const [payTotal, setPayTotal] = useState(0);
 
-  // Create centre form (district dropdown + configurable shifts)
   const [cCode, setCCode] = useState('');
   const [cName, setCName] = useState('');
   const [cDistrict, setCDistrict] = useState('D01');
   const [shiftDrafts, setShiftDrafts] = useState<ShiftDraft[]>(DEFAULT_SHIFTS);
 
-  // Allocation & Admit Card confirm dialogs
   const [confirmAllocOpen, setConfirmAllocOpen] = useState(false);
   const [incrementalAlloc, setIncrementalAlloc] = useState(true);
   const [confirmGenOpen, setConfirmGenOpen] = useState(false);
 
-  // Batch B & C: Centre cancellation + priority regeneration + notifications SLA ledger
   const [cancellations, setCancellations] = useState<
     Array<{
       id: string;
@@ -265,7 +263,7 @@ export function ControllerDashboardPage() {
     }>
   >([]);
   const [cancelTargetCode, setCancelTargetCode] = useState<string | null>(null);
-  const [cancelReason, setCancelReason] = useState('Structural inspection / emergency relocation');
+  const [cancelReason, setCancelReason] = useState('Emergency relocation / facility unavailability');
 
   const [notifySummary, setNotifySummary] = useState<{
     uniqueRecipients: number;
@@ -298,7 +296,6 @@ export function ControllerDashboardPage() {
   const [notifyPage, setNotifyPage] = useState(1);
 
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
 
   const loadCore = useCallback(async () => {
@@ -321,7 +318,7 @@ export function ControllerDashboardPage() {
       setBatches(bList.items);
       setCancellations(canList.items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed loading controller state');
+      setError(err instanceof Error ? err.message : 'Failed loading controller overview');
     }
   }, [user?.role]);
 
@@ -393,23 +390,23 @@ export function ControllerDashboardPage() {
 
   async function handleCancelCentre() {
     if (!cancelTargetCode) return;
+    const target = cancelTargetCode;
     setError('');
-    setMsg('');
     setBusy(true);
     try {
       const res = await apiJson<{
         reallocatedCount: number;
         unallocatedCount: number;
         reissuedCardsCount: number;
-      }>(`/api/v1/examination/centres/${encodeURIComponent(cancelTargetCode)}/cancel`, {
+      }>(`/api/v1/examination/centres/${encodeURIComponent(target)}/cancel`, {
         method: 'POST',
         body: JSON.stringify({
-          reason: cancelReason.trim() || 'Centre emergency closure',
+          reason: cancelReason.trim() || 'Emergency relocation / facility unavailability',
         }),
       });
       setCancelTargetCode(null);
-      setMsg(
-        `Centre ${cancelTargetCode} cancelled cleanly: ${res.reallocatedCount} reallocated, ${res.reissuedCardsCount} replacement admit cards queued, ${res.unallocatedCount} unallocated.`,
+      toast.showSuccess(
+        `Centre ${target} cancelled: ${res.reallocatedCount} reallocated, ${res.reissuedCardsCount} replacement admit cards queued.`,
       );
       await loadCore();
       if (tab === 'admit-cards') await loadAdmitCards();
@@ -422,18 +419,17 @@ export function ControllerDashboardPage() {
 
   async function handlePriorityRegenerateCard(applicationId: string, rollNumber: string) {
     setError('');
-    setMsg('');
     setBusy(true);
     try {
       await apiJson(`/api/v1/examination/admit-cards/regenerate/${applicationId}`, {
         method: 'POST',
-        body: JSON.stringify({ reason: 'Controller priority regeneration' }),
+        body: JSON.stringify({ reason: 'Controller priority reissue' }),
       });
-      setMsg(`Urgent priority-9 admit card regeneration queued for ${rollNumber}.`);
-      await new Promise((r) => setTimeout(r, 400));
+      toast.showSuccess(`Priority admit card reissue queued for ${rollNumber}.`);
+      await new Promise((r) => setTimeout(r, 350));
       await loadAdmitCards();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Priority regeneration failed');
+      setError(err instanceof Error ? err.message : 'Priority reissue failed');
     } finally {
       setBusy(false);
     }
@@ -446,7 +442,6 @@ export function ControllerDashboardPage() {
   async function handleCreateCentre(e: FormEvent) {
     e.preventDefault();
     setError('');
-    setMsg('');
     const enabledShifts = shiftDrafts.filter((s) => s.enabled);
     if (enabledShifts.length === 0) {
       setError('Select at least one examination shift for the centre.');
@@ -479,8 +474,8 @@ export function ControllerDashboardPage() {
           })),
         }),
       });
-      setMsg(
-        `Exam centre ${created.code} created with ${enabledShifts.map((s) => s.shiftCode).join(', ')}.`,
+      toast.showSuccess(
+        `Centre ${created.code} provisioned (${enabledShifts.map((s) => s.shiftCode).join(', ')}).`,
       );
       setCCode('');
       setCName('');
@@ -494,7 +489,6 @@ export function ControllerDashboardPage() {
 
   async function handleRunAllocation() {
     setError('');
-    setMsg('');
     setBusy(true);
     try {
       const run = await apiJson<{ id: string }>('/api/v1/examination/allocations/run', {
@@ -502,14 +496,18 @@ export function ControllerDashboardPage() {
         body: JSON.stringify({ incremental: incrementalAlloc }),
       });
       setConfirmAllocOpen(false);
-      setMsg(`Allocation run ${run.id.slice(0, 8)} queued. Polling progress...`);
+      toast.showInfo('Seat allocation job started...');
       for (let i = 0; i < 20; i += 1) {
         await new Promise((r) => setTimeout(r, 350));
         const st = await apiJson<AllocationRunItem>(`/api/v1/examination/allocations/runs/${run.id}`);
         if (st.status === 'COMPLETED' || st.status === 'FAILED') {
-          setMsg(
-            `Allocation ${st.status}: ${st.allocatedCount} allocated, ${st.unallocatedCount} unallocated in ${st.durationMs ?? 0}ms.`,
-          );
+          if (st.status === 'COMPLETED') {
+            toast.showSuccess(
+              `Allocation completed: ${st.allocatedCount} allocated, ${st.unallocatedCount} pending/unallocated.`,
+            );
+          } else {
+            setError('Seat allocation run failed.');
+          }
           break;
         }
       }
@@ -525,14 +523,12 @@ export function ControllerDashboardPage() {
 
   async function handleGenerateAdmitCards() {
     setError('');
-    setMsg('');
     setBusy(true);
     try {
       const res = await apiJson<{
         queuedCount: number;
         noAllocations?: boolean;
         message?: string;
-        batchRun?: { id: string } | null;
       }>('/api/v1/examination/admit-cards/generate', {
         method: 'POST',
         body: JSON.stringify({}),
@@ -541,13 +537,13 @@ export function ControllerDashboardPage() {
       if (res.noAllocations) {
         setError(res.message ?? 'No active seat allocations exist yet.');
       } else {
-        setMsg(
+        toast.showSuccess(
           res.queuedCount > 0
-            ? `Queued ${res.queuedCount} admit card PDF job(s) (Batch ${res.batchRun?.id.slice(0, 8)}).`
-            : res.message ?? 'All active allocations already have admit cards.',
+            ? `Queued ${res.queuedCount} admit card PDF generation job(s).`
+            : res.message ?? 'All active seat allocations already have admit cards.',
         );
       }
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 400));
       await loadCore();
       await loadAdmitCards();
     } catch (err) {
@@ -568,103 +564,101 @@ export function ControllerDashboardPage() {
     );
   });
 
-  const portalCount = examOverview?.portalEligibleCount ?? 0;
   const confirmedCount = appSummary?.confirmedApplications ?? 0;
-  const syncMismatch = portalCount !== confirmedCount;
+  const capacityShortfall =
+    (examOverview?.eligiblePending ?? 0) > (examOverview?.availableSeatCapacity ?? 0);
+
+  const headerActions = (
+    <button
+      type="button"
+      className="ph-btn ph-btn-sm"
+      onClick={() => {
+        void loadCore();
+        if (tab === 'allocation') void loadAllocations();
+        if (tab === 'admit-cards') void loadAdmitCards();
+        if (tab === 'payments') void loadPayments();
+        if (tab === 'notifications') void loadNotifications();
+      }}
+    >
+      <RefreshCw size={14} /> Refresh
+    </button>
+  );
 
   return (
     <ProtectedWorkspace
-      title="Examination Controller Console"
+      title={TAB_TITLES[tab]}
+      headerActions={headerActions}
       allowedRoles={['CONTROLLER']}
       portalName="Examination Controller Console"
     >
-      <div className="ph-page-header">
-        <div>
-          <h1 className="ph-h1">Examination Controller Console</h1>
-          <p className="ph-subtitle">Centre capacities, deterministic seat allocation, admit card issuance, and payment ledger oversight</p>
-        </div>
-        <button
-          type="button"
-          className="ph-btn"
-          onClick={() => {
-            void loadCore();
-            if (tab === 'allocation') void loadAllocations();
-            if (tab === 'admit-cards') void loadAdmitCards();
-            if (tab === 'payments') void loadPayments();
-            if (tab === 'notifications') void loadNotifications();
-          }}
-        >
-          <RefreshCw size={15} /> Refresh Data
-        </button>
-      </div>
-
-      <SectionTabs<Tab>
-        activeTab={tab}
-        onChange={selectTab}
-        tabs={[
-          { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={15} /> },
-          { id: 'centres', label: 'Centres & Shifts', icon: <Building2 size={15} /> },
-          { id: 'allocation', label: 'Seat Allocation', icon: <GitBranch size={15} /> },
-          { id: 'admit-cards', label: 'Admit Cards', icon: <CreditCard size={15} /> },
-          { id: 'payments', label: 'Payment Ledger', icon: <Receipt size={15} /> },
-          { id: 'notifications', label: 'Notifications & SLA', icon: <Bell size={15} /> },
-        ]}
-      />
-
       {error && <AlertBanner tone="error">{error}</AlertBanner>}
-      {msg && <AlertBanner tone="success">{msg}</AlertBanner>}
 
       {tab === 'overview' && (
         <>
           <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
             <StatCard
-              label="Portal Confirmed Apps"
+              label="Confirmed Applications"
               value={confirmedCount}
               hint={`Registered candidates: ${appSummary?.totalCandidates ?? 0}`}
             />
             <StatCard
               label="Pending Payments"
               value={appSummary?.paymentPendingApplications ?? 0}
-              hint={`Gateway holds: ${appSummary?.pendingGatewayIntents ?? 0}`}
+              hint={`Awaiting gateway verification: ${appSummary?.pendingGatewayIntents ?? 0}`}
             />
             <StatCard
-              label="Centres & Seats"
-              value={`${examOverview?.totalCentres ?? 0} / ${examOverview?.totalSeatCapacity ?? 0}`}
-              hint={`Available: ${examOverview?.availableSeatCapacity ?? 0}`}
+              label="Configured Centres"
+              value={examOverview?.totalCentres ?? 0}
+              hint={`${examOverview?.availableSeatCapacity ?? 0} / ${examOverview?.totalSeatCapacity ?? 0} seats free`}
             />
             <StatCard
               label="Admit Cards Issued"
               value={examOverview?.admitCardsIssued ?? 0}
-              hint={`Pending: ${examOverview?.admitCardsPending ?? 0}`}
+              hint={`Pending generation: ${examOverview?.admitCardsPending ?? 0}`}
             />
           </div>
 
-          {syncMismatch && (
-            <AlertBanner tone="info" title="Cross-Service Count Reconciliation Note">
-              Application DB reports <strong>{confirmedCount}</strong> confirmed portal application(s), while Examination DB holds <strong>{portalCount}</strong> portal-synced record(s) and <strong>{examOverview?.testSeededEligibleCount ?? 0}</strong> isolated test-seeded cohort record(s). Test scenarios avoid wiping existing manual records.
+          {capacityShortfall && (
+            <AlertBanner tone="warning" title="Seat Capacity Shortfall">
+              <strong>{examOverview?.eligiblePending}</strong> applicants await seat assignment while{' '}
+              <strong>{examOverview?.availableSeatCapacity}</strong> seats remain available. Provision additional centres or shifts under{' '}
+              <Link to="/controller?tab=centres" style={{ fontWeight: 600 }}>Centres &amp; Shifts</Link>.
+            </AlertBanner>
+          )}
+
+          {(examOverview?.admitCardsFailed ?? 0) > 0 && (
+            <AlertBanner tone="warning" title="Admit Card Issuance Attention Needed">
+              {examOverview?.admitCardsFailed} admit card record(s) require review or reissue under{' '}
+              <Link to="/controller?tab=admit-cards" style={{ fontWeight: 600 }}>Admit Cards</Link>.
             </AlertBanner>
           )}
 
           <div className="ph-grid ph-grid-2">
             <section className="ph-card">
-              <h2 className="ph-h2">Allocation Readiness &amp; Cohort Breakdown</h2>
+              <h2 className="ph-h2">Allocation &amp; Accessibility Readiness</h2>
               <div className="ph-table-wrap">
                 <table className="ph-table">
                   <tbody>
-                    <tr><th>Portal-Synced Eligible (PH2026-*)</th><td>{portalCount}</td></tr>
-                    <tr><th>Test-Seeded Bulk Eligible (Isolated)</th><td>{examOverview?.testSeededEligibleCount ?? 0}</td></tr>
                     <tr><th>Total Eligible Applicants</th><td><strong>{examOverview?.eligibleTotal ?? 0}</strong></td></tr>
-                    <tr><th>Awaiting Allocation</th><td>{examOverview?.eligiblePending ?? 0}</td></tr>
+                    <tr><th>Awaiting Seat Assignment</th><td>{examOverview?.eligiblePending ?? 0}</td></tr>
                     <tr><th>Allocated Candidates</th><td>{examOverview?.allocatedCount ?? 0}</td></tr>
-                    <tr><th>Unallocated (Capacity/Constraint)</th><td>{examOverview?.unallocatedCount ?? 0}</td></tr>
-                    <tr><th>Ground-Floor / Scribe Capacity</th><td>{examOverview?.groundFloorCapacity ?? 0} / {examOverview?.scribeCapacity ?? 0}</td></tr>
+                    <tr><th>Unallocated (Pending Capacity)</th><td>{examOverview?.unallocatedCount ?? 0}</td></tr>
+                    <tr><th>Ground-Floor / Scribe Seats</th><td>{examOverview?.groundFloorCapacity ?? 0} / {examOverview?.scribeCapacity ?? 0}</td></tr>
                   </tbody>
                 </table>
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.9rem' }}>
+                <Link to="/controller?tab=allocation" className="ph-btn ph-btn-sm ph-btn-primary">
+                  Manage Seat Allocation <ArrowRight size={14} />
+                </Link>
+                <Link to="/controller?tab=admit-cards" className="ph-btn ph-btn-sm">
+                  Admit Card Issuance <ArrowRight size={14} />
+                </Link>
               </div>
             </section>
 
             <section className="ph-card">
-              <h2 className="ph-h2">Background Job Status</h2>
+              <h2 className="ph-h2">Recent Processing Jobs</h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.88rem' }}>
                 <div className="ph-panel-beige" style={{ marginBottom: 0 }}>
                   <strong>Latest Allocation Run:</strong>{' '}
@@ -686,12 +680,19 @@ export function ControllerDashboardPage() {
                       <StatusBadge tone={examOverview.latestAdmitCardBatch.status === 'COMPLETED' ? 'success' : 'warning'}>
                         {examOverview.latestAdmitCardBatch.status}
                       </StatusBadge>{' '}
-                      ({examOverview.latestAdmitCardBatch.totalCards} cards in batch)
+                      ({examOverview.latestAdmitCardBatch.totalCards} cards queued)
                     </>
                   ) : (
-                    'No admit card batch runs yet.'
+                    'No admit card batches queued yet.'
                   )}
                 </div>
+                {(appSummary?.pendingGatewayIntents ?? 0) > 0 && (
+                  <div className="ph-panel-beige" style={{ marginBottom: 0 }}>
+                    <strong>Pending Fee Verifications:</strong> {appSummary?.pendingGatewayIntents}{' '}
+                    transaction(s) awaiting reconciliation in{' '}
+                    <Link to="/controller?tab=payments" style={{ fontWeight: 600 }}>Payment Ledger</Link>.
+                  </div>
+                )}
               </div>
             </section>
           </div>
@@ -701,7 +702,7 @@ export function ControllerDashboardPage() {
       {tab === 'centres' && (
         <>
           <form className="ph-card" onSubmit={(e) => void handleCreateCentre(e)}>
-            <h2 className="ph-h2">Provision Examination Centre &amp; Shifts (Scenario 2)</h2>
+            <h2 className="ph-h2">Provision Examination Centre &amp; Shifts</h2>
             <div className="ph-grid ph-grid-3" style={{ marginBottom: '1rem' }}>
               <label className="ph-field">
                 <span className="ph-label">Centre Code</span>
@@ -773,7 +774,7 @@ export function ControllerDashboardPage() {
                         />
                       </label>
                       <label className="ph-field">
-                        <span className="ph-label">Scribe Cap</span>
+                        <span className="ph-label">Scribe Seats</span>
                         <input
                           className="ph-input"
                           type="number"
@@ -802,7 +803,7 @@ export function ControllerDashboardPage() {
               <input className="ph-input" style={{ maxWidth: 260 }} value={centreSearch} onChange={(e) => setCentreSearch(e.target.value)} placeholder="Filter code, name, or district..." />
             </div>
             {filteredCentres.length === 0 ? (
-              <EmptyState title="No Matching Centres" description="Provision a new examination centre above or adjust your search query." />
+              <EmptyState title="No Matching Centres" description="Provision an examination centre above or clear the search filter." />
             ) : (
               <div className="ph-table-wrap">
                 <table className="ph-table">
@@ -848,7 +849,7 @@ export function ControllerDashboardPage() {
 
           {cancellations.length > 0 && (
             <section className="ph-card">
-              <h2 className="ph-h2">Centre Cancellation &amp; Reallocation History (Scenario 3)</h2>
+              <h2 className="ph-h2">Centre Cancellation &amp; Reallocation History</h2>
               <div className="ph-table-wrap">
                 <table className="ph-table">
                   <thead>
@@ -882,9 +883,9 @@ export function ControllerDashboardPage() {
 
       {tab === 'allocation' && (
         <>
-          {(examOverview?.eligiblePending ?? 0) > (examOverview?.availableSeatCapacity ?? 0) && (
+          {capacityShortfall && (
             <AlertBanner tone="warning" title="Insufficient Remaining Capacity">
-              {examOverview?.eligiblePending} applicants await seats, while only {examOverview?.availableSeatCapacity} seats remain across configured centres. Some applicants may remain UNALLOCATED.
+              {examOverview?.eligiblePending} applicants await seats while {examOverview?.availableSeatCapacity} seats remain available. Some applicants may remain pending until additional capacity is provisioned.
             </AlertBanner>
           )}
 
@@ -893,7 +894,7 @@ export function ControllerDashboardPage() {
               <div>
                 <h2 className="ph-h2" style={{ margin: 0 }}>Run Deterministic Seat Allocation</h2>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
-                  Eligible pending: {examOverview?.eligiblePending ?? 0} | Allocated: {examOverview?.allocatedCount ?? 0} | Unallocated: {examOverview?.unallocatedCount ?? 0}
+                  Awaiting assignment: {examOverview?.eligiblePending ?? 0} | Allocated: {examOverview?.allocatedCount ?? 0} | Unallocated: {examOverview?.unallocatedCount ?? 0}
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
@@ -907,33 +908,37 @@ export function ControllerDashboardPage() {
               </div>
             </div>
 
-            <h3 className="ph-h3" style={{ marginTop: '1rem' }}>Allocation Run History</h3>
-            <div className="ph-table-wrap">
-              <table className="ph-table">
-                <thead>
-                  <tr>
-                    <th>Started / Created (IST)</th>
-                    <th>Status</th>
-                    <th>Allocated / Total</th>
-                    <th>Unallocated</th>
-                    <th>Duration</th>
-                    <th>Deterministic Hash</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {runs.map((r) => (
-                    <tr key={r.id}>
-                      <td>{formatIst(r.createdAt)}</td>
-                      <td><StatusBadge tone={r.status === 'COMPLETED' ? 'success' : 'warning'}>{r.status}</StatusBadge></td>
-                      <td>{r.allocatedCount} / {r.totalApplicants}</td>
-                      <td>{r.unallocatedCount}</td>
-                      <td>{r.durationMs ?? 0} ms</td>
-                      <td className="ph-mono">{r.deterministicHash?.slice(0, 14) ?? '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {runs.length > 0 && (
+              <>
+                <h3 className="ph-h3" style={{ marginTop: '1rem' }}>Allocation Run History</h3>
+                <div className="ph-table-wrap">
+                  <table className="ph-table">
+                    <thead>
+                      <tr>
+                        <th>Started (IST)</th>
+                        <th>Status</th>
+                        <th>Allocated / Total</th>
+                        <th>Unallocated</th>
+                        <th>Duration</th>
+                        <th>Run Checksum</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {runs.map((r) => (
+                        <tr key={r.id}>
+                          <td>{formatIst(r.createdAt)}</td>
+                          <td><StatusBadge tone={r.status === 'COMPLETED' ? 'success' : 'warning'}>{r.status}</StatusBadge></td>
+                          <td>{r.allocatedCount} / {r.totalApplicants}</td>
+                          <td>{r.unallocatedCount}</td>
+                          <td>{r.durationMs ?? 0} ms</td>
+                          <td className="ph-mono">{r.deterministicHash?.slice(0, 14) ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </section>
 
           <section className="ph-card">
@@ -967,42 +972,42 @@ export function ControllerDashboardPage() {
                 />
               </div>
             </div>
-            <div className="ph-table-wrap">
-              <table className="ph-table">
-                <thead>
-                  <tr>
-                    <th>Roll Number</th>
-                    <th>Centre / District</th>
-                    <th>Shift</th>
-                    <th>Seat</th>
-                    <th>Matched Preference</th>
-                    <th>Seat Capability</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allocItems.map((a) => (
-                    <tr key={a.id}>
-                      <td className="ph-mono">{a.rollNumber}</td>
-                      <td className="ph-mono">{a.centreShift.centre.code} ({a.centreShift.centre.districtCode})</td>
-                      <td>{a.centreShift.shiftCode}</td>
-                      <td>#{a.seatNumber}</td>
-                      <td>Pref #{a.matchedPreference}</td>
-                      <td>
-                        <StatusBadge
-                          tone={
-                            a.allocatedGroundFloor || a.allocatedScribe ? 'info' : 'neutral'
-                          }
-                        >
-                          {formatSeatCapability(a)}
-                        </StatusBadge>
-                      </td>
-                      <td><StatusBadge tone={a.status === 'ACTIVE' ? 'success' : 'warning'}>{a.status}</StatusBadge></td>
+            {allocItems.length === 0 ? (
+              <EmptyState title="No Allocated Candidates Found" description="Run seat allocation above or clear your current search filters." />
+            ) : (
+              <div className="ph-table-wrap">
+                <table className="ph-table">
+                  <thead>
+                    <tr>
+                      <th>Roll Number</th>
+                      <th>Centre / District</th>
+                      <th>Shift</th>
+                      <th>Seat</th>
+                      <th>Matched Preference</th>
+                      <th>Seat Capability</th>
+                      <th>Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {allocItems.map((a) => (
+                      <tr key={a.id}>
+                        <td className="ph-mono">{a.rollNumber}</td>
+                        <td className="ph-mono">{a.centreShift.centre.code} ({a.centreShift.centre.districtCode})</td>
+                        <td>{a.centreShift.shiftCode}</td>
+                        <td>#{a.seatNumber}</td>
+                        <td>Preference #{a.matchedPreference}</td>
+                        <td>
+                          <StatusBadge tone={a.allocatedGroundFloor || a.allocatedScribe ? 'info' : 'neutral'}>
+                            {formatSeatCapability(a)}
+                          </StatusBadge>
+                        </td>
+                        <td><StatusBadge tone={a.status === 'ACTIVE' ? 'success' : 'warning'}>{a.status}</StatusBadge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <PaginationBar page={allocPage} limit={15} totalCount={allocTotal} onPageChange={setAllocPage} />
           </section>
         </>
@@ -1013,9 +1018,9 @@ export function ControllerDashboardPage() {
           <section className="ph-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
               <div>
-                <h2 className="ph-h2" style={{ margin: 0 }}>Bulk Admit Card Generation (Scenario 4)</h2>
+                <h2 className="ph-h2" style={{ margin: 0 }}>Bulk Admit Card Generation</h2>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
-                  Issued: {examOverview?.admitCardsIssued ?? 0} | Pending: {examOverview?.admitCardsPending ?? 0} | Failed/Withdrawn: {examOverview?.admitCardsFailed ?? 0}
+                  Issued: {examOverview?.admitCardsIssued ?? 0} | Pending: {examOverview?.admitCardsPending ?? 0} | Reissue / Withdrawn: {examOverview?.admitCardsFailed ?? 0}
                 </p>
               </div>
               <button
@@ -1032,7 +1037,7 @@ export function ControllerDashboardPage() {
               <div style={{ marginTop: '0.75rem' }}>
                 <EmptyState
                   title="No Active Seat Allocations"
-                  description="Admit cards cannot be generated until candidates have active seat allocations. Run seat allocation first."
+                  description="Admit cards can be generated once candidates have active seat assignments."
                 />
               </div>
             )}
@@ -1079,47 +1084,51 @@ export function ControllerDashboardPage() {
                 placeholder="Search roll number..."
               />
             </div>
-            <div className="ph-table-wrap">
-              <table className="ph-table">
-                <thead>
-                  <tr>
-                    <th>Roll Number</th>
-                    <th>Version</th>
-                    <th>Status</th>
-                    <th>Issued At (IST)</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cardItems.map((card) => (
-                    <tr key={card.id}>
-                      <td className="ph-mono">{card.rollNumber}</td>
-                      <td>v{card.cardVersion}</td>
-                      <td><StatusBadge tone={card.status === 'ISSUED' ? 'success' : card.status === 'PENDING' ? 'warning' : 'error'}>{card.status}</StatusBadge></td>
-                      <td>{formatIst(card.issuedAt)}</td>
-                      <td style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        {card.status === 'ISSUED' && (
-                          <a href={`/api/v1/examination/admit-cards/${card.applicationId}/download`} className="ph-btn ph-btn-sm">
-                            <Download size={13} /> PDF
-                          </a>
-                        )}
-                        <Link to={`/verify/${encodeURIComponent(card.qrToken)}`} className="ph-btn ph-btn-sm">
-                          <QrCode size={13} /> Verify
-                        </Link>
-                        <button
-                          type="button"
-                          className="ph-btn ph-btn-sm"
-                          disabled={busy}
-                          onClick={() => void handlePriorityRegenerateCard(card.applicationId, card.rollNumber)}
-                        >
-                          <RefreshCw size={13} /> Priority Regenerate
-                        </button>
-                      </td>
+            {cardItems.length === 0 ? (
+              <EmptyState title="No Admit Card Records" description="Generated candidate admit cards will appear here." />
+            ) : (
+              <div className="ph-table-wrap">
+                <table className="ph-table">
+                  <thead>
+                    <tr>
+                      <th>Roll Number</th>
+                      <th>Version</th>
+                      <th>Status</th>
+                      <th>Issued At (IST)</th>
+                      <th>Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {cardItems.map((card) => (
+                      <tr key={card.id}>
+                        <td className="ph-mono">{card.rollNumber}</td>
+                        <td>v{card.cardVersion}</td>
+                        <td><StatusBadge tone={card.status === 'ISSUED' ? 'success' : card.status === 'PENDING' ? 'warning' : 'error'}>{card.status}</StatusBadge></td>
+                        <td>{formatIst(card.issuedAt)}</td>
+                        <td style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          {card.status === 'ISSUED' && (
+                            <a href={`/api/v1/examination/admit-cards/${card.applicationId}/download`} className="ph-btn ph-btn-sm">
+                              <Download size={13} /> PDF
+                            </a>
+                          )}
+                          <Link to={`/verify/${encodeURIComponent(card.qrToken)}`} className="ph-btn ph-btn-sm">
+                            <QrCode size={13} /> Verify
+                          </Link>
+                          <button
+                            type="button"
+                            className="ph-btn ph-btn-sm"
+                            disabled={busy}
+                            onClick={() => void handlePriorityRegenerateCard(card.applicationId, card.rollNumber)}
+                          >
+                            <RefreshCw size={13} /> Priority Reissue
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <PaginationBar page={cardPage} limit={15} totalCount={cardTotal} onPageChange={setCardPage} />
           </section>
         </>
@@ -1129,9 +1138,9 @@ export function ControllerDashboardPage() {
         <section className="ph-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', gap: '0.5rem', flexWrap: 'wrap' }}>
             <div>
-              <h2 className="ph-h2" style={{ margin: 0 }}>Technical Payment Gateway Ledger</h2>
+              <h2 className="ph-h2" style={{ margin: 0 }}>Fee Payment &amp; Reconciliation Ledger</h2>
               <p style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
-                Idempotency keys, gateway transaction references, and callback reconciliation audit log (restricted to staff)
+                Gateway payment attempts, transaction references, and reconciliation status
               </p>
             </div>
             <input
@@ -1146,19 +1155,19 @@ export function ControllerDashboardPage() {
             />
           </div>
           {payItems.length === 0 ? (
-            <EmptyState title="No Payment Intents Found" description="Gateway payment attempts appear here once candidates initiate fee payments." />
+            <EmptyState title="No Payment Records Found" description="Candidate examination fee payment attempts will appear here." />
           ) : (
             <div className="ph-table-wrap">
               <table className="ph-table">
                 <thead>
                   <tr>
                     <th>Application / Candidate</th>
-                    <th>Merchant Ref / Idempotency</th>
+                    <th>Merchant Ref / Key</th>
                     <th>Gateway Txn</th>
                     <th>Status</th>
                     <th>Amount</th>
                     <th>Reconciliation Note</th>
-                    <th>Created (IST)</th>
+                    <th>Timestamp (IST)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1175,7 +1184,7 @@ export function ControllerDashboardPage() {
                       <td className="ph-mono">{pi.gatewayTxnId ?? '—'}</td>
                       <td>
                         <StatusBadge tone={pi.status === 'CAPTURED' ? 'success' : pi.status === 'PENDING_GATEWAY' ? 'warning' : 'error'}>
-                          {pi.status}
+                          {pi.status.replace(/_/g, ' ')}
                         </StatusBadge>
                       </td>
                       <td>₹{pi.amountInr}</td>
@@ -1196,49 +1205,33 @@ export function ControllerDashboardPage() {
       {tab === 'notifications' && (
         <>
           <div className="ph-grid ph-grid-4" style={{ marginBottom: '1.25rem' }}>
-            <StatCard
-              label="Unique Recipients"
-              value={notifySummary?.uniqueRecipients ?? 0}
-              hint="Deduplicated via UNIQUE ledger"
-            />
-            <StatCard
-              label="SMS Delivered"
-              value={notifySummary?.smsDelivered ?? 0}
-              hint={`Pending receipt: ${notifySummary?.smsSentUnconfirmed ?? 0}`}
-            />
-            <StatCard
-              label="Silent Drops Detected"
-              value={notifySummary?.smsFailedFallback ?? 0}
-              hint="Escalated to WhatsApp automatically"
-            />
-            <StatCard
-              label="WhatsApp Delivered"
-              value={notifySummary?.whatsappDelivered ?? 0}
-              hint="Zero duplicates to SMS-confirmed users"
-            />
+            <StatCard label="Unique Recipients" value={notifySummary?.uniqueRecipients ?? 0} hint="Single delivery per event" />
+            <StatCard label="SMS Delivered" value={notifySummary?.smsDelivered ?? 0} hint={`Pending receipt: ${notifySummary?.smsSentUnconfirmed ?? 0}`} />
+            <StatCard label="SMS Fallback Escalations" value={notifySummary?.smsFailedFallback ?? 0} hint="Auto-routed to WhatsApp" />
+            <StatCard label="WhatsApp Delivered" value={notifySummary?.whatsappDelivered ?? 0} hint="Zero duplicate dispatches" />
           </div>
 
           {notifySummary?.capacityAnalysis && (
-            <AlertBanner tone="warning" title="900,000-Candidate SLA & Vendor Rate Limit Analysis (Scenario 13)">
-              Configured SMS rate limit: <strong>{notifySummary.capacityAnalysis.configuredSmsRateLimitPerSec} msg/sec</strong>{' '}
-              → 900,000 candidates require <strong>{notifySummary.capacityAnalysis.theoreticalMinHoursAtLimit} hours</strong>{' '}
-              (&gt;30 min SLA; requires {notifySummary.capacityAnalysis.requiredAggregateThroughputPerSecFor30Min} msg/sec).{' '}
+            <AlertBanner tone="warning" title="Peak Throughput & Delivery Capacity Advisory">
+              At <strong>{notifySummary.capacityAnalysis.configuredSmsRateLimitPerSec} msg/sec</strong> per gateway,
+              notifying 900,000 candidates requires <strong>{notifySummary.capacityAnalysis.theoreticalMinHoursAtLimit} hours</strong>{' '}
+              (a 30-minute window requires {notifySummary.capacityAnalysis.requiredAggregateThroughputPerSecFor30Min} msg/sec across aggregated providers).{' '}
               {notifySummary.capacityAnalysis.mitigationStrategy}
             </AlertBanner>
           )}
 
           <section className="ph-card">
-            <h2 className="ph-h2">Notification Delivery Audit Ledger</h2>
+            <h2 className="ph-h2">Notification Delivery Log</h2>
             {notifyItems.length === 0 ? (
-              <EmptyState title="No Notifications Dispatched" description="Admit card issuance, centre cancellation, and result publication dispatches appear here." />
+              <EmptyState title="No Notifications Dispatched" description="Admit card issuance, centre reallocation, and result notifications appear here once triggered." />
             ) : (
               <div className="ph-table-wrap">
                 <table className="ph-table">
                   <thead>
                     <tr>
-                      <th>Event Type</th>
+                      <th>Event</th>
                       <th>Channel</th>
-                      <th>Candidate ID</th>
+                      <th>Candidate Ref</th>
                       <th>Phone</th>
                       <th>Status</th>
                       <th>Confirmed (IST)</th>
@@ -1253,7 +1246,7 @@ export function ControllerDashboardPage() {
                         <td className="ph-mono">{n.recipientPhone}</td>
                         <td>
                           <StatusBadge tone={n.status === 'DELIVERED' ? 'success' : n.status === 'FAILED_FALLBACK' ? 'warning' : 'neutral'}>
-                            {n.status}
+                            {n.status.replace(/_/g, ' ')}
                           </StatusBadge>
                         </td>
                         <td>{formatIst(n.confirmedAt ?? n.sentAt)}</td>
@@ -1271,20 +1264,30 @@ export function ControllerDashboardPage() {
       <ConfirmDialog
         open={Boolean(cancelTargetCode)}
         title={`Cancel Centre ${cancelTargetCode ?? ''}?`}
-        message="Cancel this centre, reallocate only its affected candidates into reserve centres preserving ground-floor/scribe capacity, invalidate old QR codes, reissue cards, and send single cancellation notifications?"
+        message="This will cancel the centre, reallocate only its affected candidates into available reserve centres while respecting ground-floor and scribe seats, invalidate old QR codes, reissue affected admit cards, and notify affected candidates."
         confirmLabel="Cancel Centre & Reallocate"
         busy={busy}
         onCancel={() => setCancelTargetCode(null)}
         onConfirm={() => void handleCancelCentre()}
-      />
+      >
+        <label className="ph-field">
+          <span className="ph-label">Cancellation Reason</span>
+          <input
+            className="ph-input"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="Reason recorded on audit log"
+          />
+        </label>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={confirmAllocOpen}
         title="Confirm Seat Allocation Run"
         message={
           incrementalAlloc
-            ? 'Run incremental allocation for awaiting ELIGIBLE applicants without modifying existing seat assignments?'
-            : 'Run FULL re-allocation? Existing seats in examination_db will be recomputed from deterministic timestamps.'
+            ? 'Run incremental seat allocation for eligible unassigned applicants while preserving all existing seat assignments?'
+            : 'Run full seat allocation? Existing seat assignments will be recomputed from deterministic application order.'
         }
         confirmLabel="Start Allocation"
         busy={busy}
@@ -1295,8 +1298,8 @@ export function ControllerDashboardPage() {
       <ConfirmDialog
         open={confirmGenOpen}
         title="Confirm Bulk Admit Card Generation"
-        message="Queue PDF generation jobs for all allocated candidates without an active admit card?"
-        confirmLabel="Queue Bulk Generation"
+        message="Queue admit card PDF generation jobs for all allocated candidates without an active admit card?"
+        confirmLabel="Queue Generation"
         busy={busy}
         onCancel={() => setConfirmGenOpen(false)}
         onConfirm={() => void handleGenerateAdmitCards()}

@@ -80,6 +80,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-true}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4001
       APP_DATABASE_URL: ${APP_DATABASE_URL:-postgresql://app_user:app_pass_dev@postgres:5432/app_db?schema=public}
@@ -124,6 +126,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-true}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4002
       EXAM_DATABASE_URL: ${EXAM_DATABASE_URL:-postgresql://exam_user:exam_pass_dev@postgres:5432/exam_db?schema=public}
@@ -194,6 +198,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-true}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4003
       EVAL_DATABASE_URL: ${EVAL_DATABASE_URL:-postgresql://eval_user:eval_pass_dev@postgres:5432/eval_db?schema=public}
@@ -262,6 +268,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-true}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4004
       RESULT_DATABASE_URL: ${RESULT_DATABASE_URL:-postgresql://result_user:result_pass_dev@postgres:5432/result_db?schema=public}
@@ -297,6 +305,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      SEED_DEMO_ACCOUNTS: ${SEED_DEMO_ACCOUNTS:-true}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4005
       NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
@@ -336,6 +346,8 @@ services:
       CLOCK_MODE: ${CLOCK_MODE:-virtual}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-parikshahub-internal-service-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       NOTIFY_DATABASE_URL: ${NOTIFY_DATABASE_URL:-postgresql://notify_user:notify_pass_dev@postgres:5432/notify_db?schema=public}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://pariksha:pariksha_dev@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
@@ -362,6 +374,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       ENABLE_TEST_CONTROLS: ${ENABLE_TEST_CONTROLS:-true}
       TEST_CONTROL_TOKEN: ${TEST_CONTROL_TOKEN:-parikshahub-local-test-token-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-parikshahub-dev-jwt-secret-change-me}
       PORT: 4010
       DEPARTMENT_WEBHOOK_SECRET: ${DEPARTMENT_WEBHOOK_SECRET:-dept-hmac-dev-secret-change-me}
       SMS_RATE_LIMIT_PER_SEC: ${SMS_RATE_LIMIT_PER_SEC:-100}

@@ -285,4 +285,128 @@ describe('application-service foundation and fee rules', () => {
     expect(gatewayRefunds).toBe(1);
     expect(outbox.filter((e) => e.eventType === 'application.objection.refunded')).toHaveLength(1);
   });
+
+  it('protects candidate profile PII (Invariant 10) and allows internal contacts with test controls disabled', async () => {
+    const logger = createLogger('application-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const internalToken = 'internal-service-secret-16chars';
+    const app = buildApplicationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      internalServiceToken: internalToken,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      paymentService: {
+        getCandidate: async (id: string) => ({ id, email: 'owner@t.test', fullName: 'Owner' }),
+        getCandidateContacts: async (ids: string[]) =>
+          ids.map((id) => ({ id, phone: '9800000111' })),
+      } as never,
+    });
+
+    const anonProfile = await request(app).get('/api/v1/candidates/cand-1');
+    expect(anonProfile.status).toBe(401);
+
+    const otherToken = signAuthToken(
+      { sub: 'u2', email: 'other@t.test', role: 'CANDIDATE', fullName: 'Other', candidateId: 'cand-2' },
+      jwtSecret,
+    );
+    const crossProfile = await request(app)
+      .get('/api/v1/candidates/cand-1')
+      .set('authorization', `Bearer ${otherToken}`);
+    expect(crossProfile.status).toBe(403);
+
+    const ownerToken = signAuthToken(
+      { sub: 'u1', email: 'owner@t.test', role: 'CANDIDATE', fullName: 'Owner', candidateId: 'cand-1' },
+      jwtSecret,
+    );
+    const ownProfile = await request(app)
+      .get('/api/v1/candidates/cand-1')
+      .set('authorization', `Bearer ${ownerToken}`);
+    expect(ownProfile.status).toBe(200);
+    expect(ownProfile.body.email).toBe('owner@t.test');
+
+    const unauthContacts = await request(app)
+      .post('/internal/applications/contacts')
+      .send({ candidateIds: ['11111111-1111-4111-8111-111111111111'] });
+    expect(unauthContacts.status).toBe(401);
+
+    const okContacts = await request(app)
+      .post('/internal/applications/contacts')
+      .set('x-internal-service-token', internalToken)
+      .send({ candidateIds: ['11111111-1111-4111-8111-111111111111'] });
+    expect(okContacts.status).toBe(200);
+    expect(okContacts.body.count).toBe(1);
+  });
+
+  it('persists pre-submission candidate profile updates and application draft securely per owner', async () => {
+    const logger = createLogger('application-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    let savedDraft: { step: number; districtPref1?: string } | null = null;
+    let submitted = false;
+
+    const app = buildApplicationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      paymentService: {
+        updateCandidateProfile: async (id: string, input: { category?: string }) => {
+          if (submitted) {
+            const { DomainError } = await import('./payment-service');
+            throw new DomainError(409, 'Already submitted');
+          }
+          return { id, category: input.category ?? 'GENERAL' };
+        },
+        getApplicationDraft: async () => savedDraft,
+        saveApplicationDraft: async (_id: string, d: { step: number; districtPref1?: string }) => {
+          savedDraft = d;
+          return savedDraft;
+        },
+      } as never,
+    });
+
+    const ownerToken = signAuthToken(
+      { sub: 'u1', email: 'owner@t.test', role: 'CANDIDATE', fullName: 'Owner', candidateId: 'cand-1' },
+      jwtSecret,
+    );
+    const otherToken = signAuthToken(
+      { sub: 'u2', email: 'other@t.test', role: 'CANDIDATE', fullName: 'Other', candidateId: 'cand-2' },
+      jwtSecret,
+    );
+
+    const crossPatch = await request(app)
+      .patch('/api/v1/candidates/cand-1')
+      .set('authorization', `Bearer ${otherToken}`)
+      .send({ category: 'SC' });
+    expect(crossPatch.status).toBe(403);
+
+    const ownPatch = await request(app)
+      .patch('/api/v1/candidates/cand-1')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ category: 'SC', isPwd: true, requiresGroundFloor: true });
+    expect(ownPatch.status).toBe(200);
+    expect(ownPatch.body.category).toBe('SC');
+
+    const putDraft = await request(app)
+      .put('/api/v1/candidates/cand-1/draft')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ step: 4, districtPref1: 'D02' });
+    expect(putDraft.status).toBe(200);
+    expect(putDraft.body.draft.step).toBe(4);
+
+    const getDraft = await request(app)
+      .get('/api/v1/candidates/cand-1/draft')
+      .set('authorization', `Bearer ${ownerToken}`);
+    expect(getDraft.status).toBe(200);
+    expect(getDraft.body.draft).toEqual({ step: 4, districtPref1: 'D02' });
+
+    submitted = true;
+    const lockedPatch = await request(app)
+      .patch('/api/v1/candidates/cand-1')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ category: 'GENERAL' });
+    expect(lockedPatch.status).toBe(409);
+  });
 });

@@ -11,6 +11,7 @@ import {
   putS3Object,
   RabbitClient,
   registerGracefulShutdown,
+  warnIfInsecureProductionConfig,
 } from '@parikshahub/shared';
 import { AdmitCardService } from './admit-card-service';
 import { ExaminationAllocationService } from './allocation-service';
@@ -21,6 +22,7 @@ import { checkDbReady, createPrismaOutboxStore, prisma } from './db';
 async function main() {
   const config = loadConfig();
   const logger = createLogger('examination-service', config.LOG_LEVEL);
+  warnIfInsecureProductionConfig(config, logger);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const s3 = createS3Client({

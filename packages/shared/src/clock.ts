@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type Redis from 'ioredis';
 
@@ -119,6 +119,85 @@ export function requireTestControlAuth(config: TestControlConfig) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const token = req.header('x-test-control-token');
     const result = isAuthorizedTestControl(token, config);
+    if (!result.allowed) {
+      res.status(result.status).json({ error: result.reason });
+      return;
+    }
+    next();
+  };
+}
+
+export interface InternalServiceAuthConfig {
+  internalServiceToken?: string;
+  testControlToken?: string;
+  testControls?: TestControlConfig;
+  jwtSecret?: string;
+}
+
+export function deriveInternalServiceToken(jwtSecret: string): string {
+  return createHmac('sha256', jwtSecret)
+    .update('parikshahub-internal-service-v1')
+    .digest('hex');
+}
+
+export function resolveInternalServiceToken(config: InternalServiceAuthConfig): string {
+  return (
+    config.internalServiceToken ??
+    config.testControlToken ??
+    config.testControls?.testControlToken ??
+    deriveInternalServiceToken(config.jwtSecret ?? 'parikshahub-dev-jwt-secret-change-me')
+  );
+}
+
+function safeTokenEqual(expected: string, provided: string): boolean {
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  return (
+    expectedBuf.length === providedBuf.length && timingSafeEqual(expectedBuf, providedBuf)
+  );
+}
+
+export function isAuthorizedInternalService(
+  providedToken: string | undefined,
+  config: InternalServiceAuthConfig,
+): { allowed: boolean; status: number; reason: string } {
+  const validTokens = [
+    config.internalServiceToken,
+    config.testControlToken,
+    config.testControls?.testControlToken,
+    config.jwtSecret ? deriveInternalServiceToken(config.jwtSecret) : undefined,
+  ].filter((t): t is string => Boolean(t && t.length >= 8));
+
+  if (validTokens.length === 0) {
+    return {
+      allowed: false,
+      status: 500,
+      reason: 'Internal service token is not configured safely',
+    };
+  }
+  if (!providedToken) {
+    return {
+      allowed: false,
+      status: 401,
+      reason: 'Missing X-Internal-Service-Token header',
+    };
+  }
+  const matched = validTokens.some((expected) => safeTokenEqual(expected, providedToken));
+  if (!matched) {
+    return {
+      allowed: false,
+      status: 401,
+      reason: 'Invalid internal service token',
+    };
+  }
+  return { allowed: true, status: 200, reason: 'ok' };
+}
+
+export function requireInternalServiceAuth(config: InternalServiceAuthConfig) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const token =
+      req.header('x-internal-service-token') ?? req.header('x-test-control-token');
+    const result = isAuthorizedInternalService(token, config);
     if (!result.allowed) {
       res.status(result.status).json({ error: result.reason });
       return;

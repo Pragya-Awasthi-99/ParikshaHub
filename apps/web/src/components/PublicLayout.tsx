@@ -20,7 +20,6 @@ interface PublicNavLink {
 
 const PUBLIC_NAV_LINKS: PublicNavLink[] = [
   { to: '/', label: 'Home', matchExact: true },
-  { to: '/candidate', label: 'Candidate Registration' },
   { to: '/verify', label: 'Verify Admit Card' },
 ];
 
@@ -102,8 +101,8 @@ export function PublicLayout({
                 <Link to="/login" className="ph-public-btn-outline">
                   <LogIn size={15} /> Sign In
                 </Link>
-                <Link to="/candidate" className="ph-public-btn-primary">
-                  <UserPlus size={15} /> Register
+                <Link to="/register" className="ph-public-btn-primary">
+                  <UserPlus size={15} /> Candidate Registration
                 </Link>
               </>
             )}
@@ -160,11 +159,11 @@ export function PublicLayout({
                     <LogIn size={15} /> Sign In
                   </Link>
                   <Link
-                    to="/candidate"
+                    to="/register"
                     className="ph-public-btn-primary"
                     onClick={() => setMobileOpen(false)}
                   >
-                    <UserPlus size={15} /> Register
+                    <UserPlus size={15} /> Candidate Registration
                   </Link>
                 </>
               )}
@@ -182,7 +181,7 @@ export function PublicLayout({
           </span>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
             <Link to="/">Home</Link>
-            <Link to="/candidate">Candidate Registration</Link>
+            <Link to="/register">Candidate Registration</Link>
             <Link to="/verify">Verify Admit Card</Link>
             <Link to="/login">Sign In</Link>
           </div>

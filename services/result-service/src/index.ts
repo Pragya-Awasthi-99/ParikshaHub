@@ -8,7 +8,9 @@ import {
   QUEUES,
   RabbitClient,
   registerGracefulShutdown,
+  resolveInternalServiceToken,
   scoringCompletedPayloadSchema,
+  warnIfInsecureProductionConfig,
 } from '@parikshahub/shared';
 import { buildResultApp } from './app';
 import { loadConfig } from './config';
@@ -18,17 +20,24 @@ import { HttpEvaluationExporter, ResultProjectionService } from './result-servic
 async function main() {
   const config = loadConfig();
   const logger = createLogger('result-service', config.LOG_LEVEL);
+  warnIfInsecureProductionConfig(config, logger);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
 
   await rabbit.connect();
 
+  const internalServiceToken = resolveInternalServiceToken({
+    internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
+    testControlToken: config.TEST_CONTROL_TOKEN,
+    jwtSecret: config.AUTH_JWT_SECRET,
+  });
+
   const resultService = new ResultProjectionService(
     prisma,
     clock,
     logger,
-    new HttpEvaluationExporter(config.EVALUATION_URL, config.TEST_CONTROL_TOKEN),
+    new HttpEvaluationExporter(config.EVALUATION_URL, internalServiceToken),
     {
       get: (k) => redis.get(k),
       set: (k, v, opt) => (opt?.EX ? redis.set(k, v, 'EX', opt.EX) : redis.set(k, v)),
@@ -80,6 +89,7 @@ async function main() {
     clock,
     resultService,
     jwtSecret: config.AUTH_JWT_SECRET,
+    internalServiceToken,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

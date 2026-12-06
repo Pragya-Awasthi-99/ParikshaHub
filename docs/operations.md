@@ -41,4 +41,18 @@
 
 - **Structured Observability**: All services emit `pino` JSON logs carrying `correlationId`, plus `/health` (liveness) and `/ready` (DB, RabbitMQ, Redis, S3 dependency readiness).
 - **Corrupt OMR Alerting**: `evaluation-service` raises persistent `OperatorAlert` rows (`POST /api/v1/evaluation/alerts/:alertId/acknowledge`) and routes corrupted uploads cleanly to `.dlq` queues without halting healthy sheets.
-- **Test Control Gating**: Clock override (`/internal/clock/*`) and simulator fault injection (`/internal/faults/*`) strictly reject requests unless `ENABLE_TEST_CONTROLS=true` AND `X-Test-Control-Token` matches.
+- **Test Control & Internal Service Gating**: Clock override (`/internal/clock/*`) and simulator fault injection (`/internal/faults/*`) strictly reject requests unless `ENABLE_TEST_CONTROLS=true` AND `X-Test-Control-Token` matches. Production inter-service exports (`/internal/evaluation/normalisation-runs/:runId/export`, `/internal/results/publications/:id/recipients`, `/internal/applications/contacts`) authenticate independently via `X-Internal-Service-Token` (`INTERNAL_SERVICE_TOKEN`), allowing `ENABLE_TEST_CONTROLS=false` in production without breaking result projection or notifications.
+
+## 4. Correctness Under Failures (Marks, Seats & Money)
+
+- **Money (`application-service`)**: Exam fees (`₹500`) and objection fees (`₹100`) use row-locked transactions (`SELECT ... FOR UPDATE` / conditional `updateMany`), idempotency keys, and PostgreSQL partial unique constraints (`payment_intents_one_active_or_captured_per_app_idx`, `UNIQUE(objection_id)`) so duplicate callbacks, timeouts, and retries never produce double charges or double refunds.
+- **Seats & Admit Cards (`examination-service`)**: Capacity limits (`allocated_count <= total_seats`, ground-floor, and scribe bounds) are enforced by PostgreSQL `CHECK` constraints, advisory locks, and `admit_cards_one_active_per_app_idx`; workers upload PDFs to S3 before committing DB state and `ack` RabbitMQ only after commit.
+- **Marks (`evaluation-service`, `result-service`)**: Every `sheet_score` and `normalised_score` stores `s3Bucket`, `s3Key`, `imageSha256`, `answerKeyId`, `keyVersion`, and `normalisationVersion`. Chunked scoring resumes cleanly from checkpoints after `SIGKILL`, corrupt/non-grid sheets quarantine without blocking healthy sheets and block premature normalisation (`409`), and results stay hidden until `stage === 'REVISED'` and `publishAt <= clock.now()`.
+
+## 5. Production Deployment & Rough Monthly Cost Estimate
+
+- **Deployed Setup**: All 14 containers run behind a TLS-terminating reverse proxy (`HTTPS` -> `web:8080` Nginx with `client_max_body_size 3m` and `X-Forwarded-Proto` forwarding for `Secure` `HttpOnly` JWT cookies), with `CLOCK_MODE=system`, `ENABLE_TEST_CONTROLS=false`, unique `AUTH_JWT_SECRET`/`INTERNAL_SERVICE_TOKEN`, and `PUBLIC_VERIFY_BASE_URL` set to the public HTTPS origin.
+- **Rough Monthly Cost (9-Lakh Exam Cycle, Cloud Equivalent)**:
+  - **Steady-State Baseline (~₹18,000–₹28,000 / ~$220–$340 per month)**: 2× medium compute nodes (4 vCPU / 8 GB RAM each for services + workers + Nginx), managed PostgreSQL (`2 vCPU / 8 GB`, 100 GB SSD), managed Redis (`1–2 GB`), RabbitMQ node, and ~200 GB S3 object storage (~900k photos + 900k PDFs + 900k OMR PNGs).
+  - **Exam Peak Burst (Admit-Card 48h & Result-Day 24h, +₹10,000–₹18,000 / ~$120–$220 burst)**: Auto-scale `result-service` (`6–8` stateless replicas) + Redis read-cache capacity for result-day lookups and scale `examination-worker` / `evaluation-worker` replicas during generation/scoring windows.
+  - **Messaging Variable Cost (Event-Driven, per cycle)**: ~900,000 SMS + ~2% WhatsApp fallback (~18,000 messages) ≈ ₹1,20,000–₹1,60,000 (~$1,450–$1,950) depending on DLT/WhatsApp Business template rates.

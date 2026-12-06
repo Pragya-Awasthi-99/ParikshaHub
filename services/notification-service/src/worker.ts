@@ -7,6 +7,7 @@ import {
   QUEUES,
   RabbitClient,
   registerGracefulShutdown,
+  resolveInternalServiceToken,
   resultPublishedPayloadSchema,
 } from '@parikshahub/shared';
 import { z } from 'zod';
@@ -32,11 +33,17 @@ async function main() {
 
   await rabbit.connect();
 
+  const internalServiceToken = resolveInternalServiceToken({
+    internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
+    testControlToken: config.TEST_CONTROL_TOKEN,
+    jwtSecret: config.AUTH_JWT_SECRET,
+  });
+
   const notificationService = new NotificationService(prisma, clock, logger, {
     simulatorsUrl: config.SIMULATORS_URL,
     resultUrl: config.RESULT_URL,
     applicationUrl: config.APPLICATION_URL,
-    testControlToken: config.TEST_CONTROL_TOKEN ?? '',
+    testControlToken: internalServiceToken,
     smsRateLimitPerSec: config.SMS_RATE_LIMIT_PER_SEC,
     smsReceiptWaitMs: config.SMS_RECEIPT_WAIT_MS,
   });

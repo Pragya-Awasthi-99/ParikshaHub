@@ -101,4 +101,34 @@ describe('result-service foundation & publication guard', () => {
     expect(ok.status).toBe(200);
     expect(ok.body.promotedCount).toBe(1);
   });
+
+  it('allows internal publication recipient export with test controls disabled using internal service token', async () => {
+    const logger = createLogger('result-service-test', 'error');
+    const internalToken = 'internal-service-secret-16chars';
+    const mockSvc = {
+      getPublicationRecipients: async (id: string) => ({
+        publicationRunId: id,
+        recipients: [{ candidateId: 'cand-1', rollNumber: 'R1', meritRank: 1, normalisedMarks: 95 }],
+      }),
+    } as unknown as ResultProjectionService;
+
+    const app = buildResultApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret: 'test-jwt-secret-123456',
+      internalServiceToken: internalToken,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      resultService: mockSvc,
+    });
+
+    const unauth = await request(app).get('/internal/results/publications/pub-1/recipients');
+    expect(unauth.status).toBe(401);
+
+    const ok = await request(app)
+      .get('/internal/results/publications/pub-1/recipients')
+      .set('x-internal-service-token', internalToken);
+    expect(ok.status).toBe(200);
+    expect(ok.body.recipients).toHaveLength(1);
+  });
 });

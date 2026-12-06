@@ -10,11 +10,13 @@ import { LoadingState, RoleAccessGate } from './UiPrimitives';
  */
 export function ProtectedWorkspace({
   title,
+  headerActions,
   allowedRoles,
   portalName,
   children,
 }: {
   title: string;
+  headerActions?: ReactNode;
   allowedRoles: PortalRole[];
   portalName: string;
   children: ReactNode;
@@ -24,7 +26,7 @@ export function ProtectedWorkspace({
   if (loading) {
     return (
       <PublicLayout title={title}>
-        <LoadingState label="Verifying authenticated session..." />
+        <LoadingState label="Verifying signed-in session..." />
       </PublicLayout>
     );
   }
@@ -43,7 +45,7 @@ export function ProtectedWorkspace({
 
   if (!allowedRoles.includes(user.role)) {
     return (
-      <DashboardLayout title="Authorised Access Required">
+      <DashboardLayout title="Access Restricted">
         <RoleAccessGate
           requiredRoles={allowedRoles}
           currentRole={user.role}
@@ -53,5 +55,9 @@ export function ProtectedWorkspace({
     );
   }
 
-  return <DashboardLayout title={title}>{children}</DashboardLayout>;
+  return (
+    <DashboardLayout title={title} headerActions={headerActions}>
+      {children}
+    </DashboardLayout>
+  );
 }

@@ -6,6 +6,8 @@ import {
   OutboxRelay,
   RabbitClient,
   registerGracefulShutdown,
+  resolveInternalServiceToken,
+  warnIfInsecureProductionConfig,
 } from '@parikshahub/shared';
 import { buildNotificationApp } from './app';
 import { loadConfig } from './config';
@@ -15,6 +17,7 @@ import { NotificationService } from './notification-service';
 async function main() {
   const config = loadConfig();
   const logger = createLogger('notification-service', config.LOG_LEVEL);
+  warnIfInsecureProductionConfig(config, logger);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const clock = new InjectableClock(config.CLOCK_MODE, redis);
@@ -23,11 +26,17 @@ async function main() {
   const outboxRelay = new OutboxRelay(createPrismaOutboxStore(), rabbit, logger);
   outboxRelay.start();
 
+  const internalServiceToken = resolveInternalServiceToken({
+    internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
+    testControlToken: config.TEST_CONTROL_TOKEN,
+    jwtSecret: config.AUTH_JWT_SECRET,
+  });
+
   const notificationService = new NotificationService(prisma, clock, logger, {
     simulatorsUrl: config.SIMULATORS_URL,
     resultUrl: config.RESULT_URL,
     applicationUrl: config.APPLICATION_URL,
-    testControlToken: config.TEST_CONTROL_TOKEN ?? '',
+    testControlToken: internalServiceToken,
     smsRateLimitPerSec: config.SMS_RATE_LIMIT_PER_SEC,
     smsReceiptWaitMs: config.SMS_RECEIPT_WAIT_MS,
   });

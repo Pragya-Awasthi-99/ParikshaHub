@@ -78,3 +78,16 @@ flowchart LR
 | 13 (Notifications rate limit & silent-drop fallback) | Implemented & Verified | `100/sec` SMS pacing & `429` backoff, silent-drop WhatsApp fallback without duplicates (`NotificationDelivery`), 900k/100/s = `2.5h` SLA analysis (`tests/integration/scenario13.test.ts`) |
 | 16 (Corrupt sheet handling & DLQ alerts) | Implemented & Verified | PNG/JPEG structural validation, immediate `.dlq` isolation without halting healthy sheets, `OperatorAlert` acknowledgement (`tests/integration/scenario16.test.ts`) |
 | 6, 8, 14, 15, 17, 18 (Level 3 Scenarios) | **Planned** | Deferred out of Level 2 Strong Submission sprint to preserve scope discipline |
+
+## 5. Known Bugs & Limitations
+
+1. **Level 3 Scenarios Deferred (`6, 8, 14, 15, 17, 18`)**: Post-publication result revisions (`ResultRevision` + 24-hour department webhook outage replay), offline attendance out-of-order flagging, high-concurrency admit card download queue progress (`6`), manual review UI workflow (`8`), dual-version event upcasting (`17`), and merit-list rebuild CLI from history (`18`) remain planned for Level 3.
+2. **SMS Single-Vendor Throughput Constraint (`100 msg/s`)**: A single SMS vendor limited to `100 msg/sec` requires `2.5 hours` for `900,000` notifications, which mathematically cannot meet a `30-minute` SLA without multi-vendor SMS aggregation (`>= 5` vendors) and portal/WhatsApp overflow (documented in [Operations](operations.md)).
+3. **Host Tooling for CLI Test Suites**: While the full 14-container platform starts from a fresh clone with Docker alone, executing the Vitest/scenario-runner/k6 suites currently uses host `pnpm` (or an ephemeral Node 22 container with Docker socket access for worker-crash tests).
+4. **Local Postgres Init Script Credentials**: `infra/postgres/init-dbs.sql` initializes local Compose DB roles with `*_pass_dev` on first empty volume creation; overriding DB passwords for production requires updating passwords in Postgres or pointing `*_DATABASE_URL` at managed PostgreSQL instances.
+
+## 6. AI Usage & Verification
+
+- **Specification & Conflict Analysis**: AI assisted in decomposing the 10-page brief into the 18 scenarios, surfacing the `100 SMS/sec` vs. `30-min` SLA math gap, QR PII risks, and duplicate-payment prevention requirements.
+- **Implementation & Documentation**: AI scaffolded the TypeScript monorepo, Prisma migrations, shared outbox/inbox/clock/auth primitives, React portal routes, ADRs, and test harnesses.
+- **Verification Discipline**: Every design claim and test result was checked against actual code, Prisma migration status, live container `/ready` checks, unit/property/integration/load runs, and observed Docker kill/stop fault injections without relying on unverified code generation.

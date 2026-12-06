@@ -10,6 +10,8 @@ import {
   InjectableClock,
   isAuthorizedTestControl,
   parseCookies,
+  requireInternalServiceAuth,
+  resolveInternalServiceToken,
   signAuthToken,
   verifyAuthToken,
   verifyPassword,
@@ -118,5 +120,42 @@ describe('@parikshahub/shared foundation', () => {
 
     const parsedCookies = parseCookies(`other=1; parikshahub_session=${encodeURIComponent(token)}`);
     expect(parsedCookies.parikshahub_session).toBe(token);
+  });
+
+  it('authorizes production internal service-to-service routes even when test controls are disabled', async () => {
+    const logger = createLogger('shared-internal-test', 'error');
+    const jwtSecret = 'prod-jwt-secret-minimum-16-chars';
+    const internalToken = resolveInternalServiceToken({
+      internalServiceToken: 'prod-internal-service-token-16',
+      jwtSecret,
+    });
+    const app = createBaseApp({
+      serviceName: 'shared-internal-test',
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+    });
+    app.get(
+      '/internal/service-call',
+      requireInternalServiceAuth({ internalServiceToken: internalToken, jwtSecret }),
+      (_req, res) => {
+        res.json({ ok: true });
+      },
+    );
+    attachNotFoundAndErrorHandlers(app, logger);
+
+    const anon = await request(app).get('/internal/service-call');
+    expect(anon.status).toBe(401);
+
+    const wrong = await request(app)
+      .get('/internal/service-call')
+      .set('x-internal-service-token', 'wrong-token-12345');
+    expect(wrong.status).toBe(401);
+
+    const ok = await request(app)
+      .get('/internal/service-call')
+      .set('x-internal-service-token', internalToken);
+    expect(ok.status).toBe(200);
+    expect(ok.body.ok).toBe(true);
   });
 });

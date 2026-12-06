@@ -9,6 +9,11 @@ export const baseEnvSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   TEST_CONTROL_TOKEN: z.string().optional(),
+  INTERNAL_SERVICE_TOKEN: z.string().min(16).optional(),
+  SEED_DEMO_ACCOUNTS: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
   AUTH_JWT_SECRET: z.string().min(16).default('parikshahub-dev-jwt-secret-change-me'),
   PORT: z.coerce.number().int().positive().default(4000),
 });

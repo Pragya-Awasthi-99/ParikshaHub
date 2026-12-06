@@ -96,7 +96,7 @@ paths:
           description: Email already registered
   /api/v1/candidates/{id}:
     get:
-      summary: Retrieve candidate profile and linked application
+      summary: Retrieve candidate profile and linked application (candidate JWT or CONTROLLER required)
       parameters:
         - in: path
           name: id
@@ -105,6 +105,10 @@ paths:
       responses:
         "200":
           description: Candidate details
+        "401":
+          description: Authentication required
+        "403":
+          description: Forbidden for other candidates
         "404":
           description: Candidate not found
   /api/v1/candidates/{id}/photo:
@@ -130,19 +134,17 @@ paths:
         "400":
           description: Invalid image format or size
     get:
-      summary: Download candidate photo (candidate ownership enforced)
+      summary: Download candidate photo (candidate JWT ownership enforced)
       parameters:
         - in: path
           name: id
           required: true
           schema: { type: string, format: uuid }
-        - in: header
-          name: X-Candidate-Id
-          required: true
-          schema: { type: string, format: uuid }
       responses:
         "200":
           description: PNG/JPEG image bytes
+        "401":
+          description: Authentication required
         "403":
           description: Forbidden for other candidates
   /api/v1/applications:

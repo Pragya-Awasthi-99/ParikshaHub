@@ -156,7 +156,7 @@ export function PublicQrVerifyPage() {
             )}
 
             <p style={{ marginTop: '0.85rem', marginBottom: 0, fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
-              Privacy notice (Invariant 10): Public QR verification returns only minimum non-personal examination identifiers—candidate name, photograph, date of birth, and application details are never exposed.
+              Privacy notice: Public QR verification returns only minimum non-personal examination identifiers—candidate name, photograph, date of birth, and application details are never exposed.
             </p>
           </section>
         )}

@@ -26,6 +26,7 @@ export interface BaseAppOptions {
 export function createBaseApp(options: BaseAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
   app.use(helmet());
   app.use(cors({ origin: true, credentials: true }));
@@ -130,4 +131,24 @@ export function registerGracefulShutdown(
 
   process.on('SIGINT', () => void handle('SIGINT'));
   process.on('SIGTERM', () => void handle('SIGTERM'));
+}
+
+export const DEFAULT_DEV_JWT_SECRET = 'parikshahub-dev-jwt-secret-change-me';
+
+export function warnIfInsecureProductionConfig(
+  config: { NODE_ENV: string; AUTH_JWT_SECRET: string; ENABLE_TEST_CONTROLS: boolean },
+  logger: Logger,
+): void {
+  if (config.NODE_ENV === 'production') {
+    if (config.AUTH_JWT_SECRET === DEFAULT_DEV_JWT_SECRET) {
+      logger.warn(
+        'NODE_ENV=production is running with default AUTH_JWT_SECRET; configure a unique secret before public exposure',
+      );
+    }
+    if (config.ENABLE_TEST_CONTROLS) {
+      logger.warn(
+        'NODE_ENV=production has ENABLE_TEST_CONTROLS=true; disable test controls for public non-demo deployments',
+      );
+    }
+  }
 }

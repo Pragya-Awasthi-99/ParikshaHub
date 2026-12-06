@@ -147,7 +147,7 @@ export function LoginPage() {
                   Register once to apply, choose district preferences, and track your exam lifecycle.
                 </div>
               </div>
-              <Link to="/candidate" className="ph-btn">
+              <Link to="/register" className="ph-btn">
                 <UserPlus size={15} /> Register as Candidate
               </Link>
             </section>

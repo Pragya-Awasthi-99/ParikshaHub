@@ -6,6 +6,7 @@ import {
   type Logger,
   type ReadinessCheck,
   requireAuthRoles,
+  requireInternalServiceAuth,
   requireTestControlAuth,
   resolveRequestAuth,
   type TestControlConfig,
@@ -20,6 +21,7 @@ export interface ResultAppDeps {
   clock: InjectableClock;
   testControls: TestControlConfig;
   jwtSecret?: string;
+  internalServiceToken?: string;
   resultService?: ResultProjectionService;
 }
 
@@ -138,7 +140,11 @@ export function buildResultApp(deps: ResultAppDeps) {
 
     app.get(
       '/internal/results/publications/:publicationRunId/recipients',
-      requireTestControlAuth(deps.testControls),
+      requireInternalServiceAuth({
+        internalServiceToken: deps.internalServiceToken,
+        testControls: deps.testControls,
+        jwtSecret,
+      }),
       asyncRoute(async (req, res) => {
         const out = await svc.getPublicationRecipients(req.params.publicationRunId!);
         res.json(out);

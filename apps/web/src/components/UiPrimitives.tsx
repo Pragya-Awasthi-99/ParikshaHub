@@ -109,6 +109,7 @@ export function ConfirmDialog({
   busy = false,
   onCancel,
   onConfirm,
+  children,
 }: {
   open: boolean;
   title: string;
@@ -117,15 +118,17 @@ export function ConfirmDialog({
   busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
+  children?: ReactNode;
 }) {
   if (!open) return null;
   return (
     <div className="ph-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ph-confirm-title">
       <div className="ph-modal">
         <h2 id="ph-confirm-title" className="ph-h2">{title}</h2>
-        <p style={{ margin: '0 0 1.25rem', color: 'var(--color-text-muted)', fontSize: '0.9rem' }}>
+        <p style={{ margin: '0 0 1rem', color: 'var(--color-text-muted)', fontSize: '0.9rem' }}>
           {message}
         </p>
+        {children && <div style={{ marginBottom: '1rem' }}>{children}</div>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
           <button type="button" className="ph-btn" onClick={onCancel} disabled={busy}>
             Cancel
@@ -195,8 +198,8 @@ export function RoleAccessGate({
       </div>
       <p style={{ color: 'var(--color-text-muted)', fontSize: '0.9rem' }}>
         {currentRole
-          ? `Your current session (${currentRole}) is not authorised for ${portalName}. Required role: ${requiredRoles.join(' or ')}.`
-          : `Please sign in with an authorised account (${requiredRoles.join(' or ')}) to access ${portalName}. Server endpoints verify your signed session cookie directly.`}
+          ? `Your current account role is not authorised for ${portalName}. Required role: ${requiredRoles.join(' or ')}.`
+          : `Please sign in to access ${portalName}.`}
       </p>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '1rem' }}>
         {currentRole ? (
@@ -204,9 +207,16 @@ export function RoleAccessGate({
             Go to My Dashboard
           </Link>
         ) : (
-          <Link to="/login" className="ph-btn ph-btn-primary">
-            Sign In
-          </Link>
+          <>
+            <Link to="/login" className="ph-btn ph-btn-primary">
+              Sign In
+            </Link>
+            {requiredRoles.includes('CANDIDATE') && (
+              <Link to="/register" className="ph-btn">
+                Register Candidate Account
+              </Link>
+            )}
+          </>
         )}
         <Link to="/" className="ph-btn">
           Return to Portal Home

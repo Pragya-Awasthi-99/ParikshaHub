@@ -275,4 +275,67 @@ describe('evaluation-service foundation & sheet ingestion routes', () => {
     expect(outbox).toHaveLength(1);
     expect(outbox[0]?.eventType).toBe('evaluation.objection.upheld');
   });
+
+  it('allows internal normalisation export with test controls disabled and redacts PII/OMR on unauthenticated sheet status reads', async () => {
+    const logger = createLogger('evaluation-service-test', 'error');
+    const jwtSecret = 'test-jwt-secret-123456';
+    const internalToken = 'internal-service-secret-16chars';
+    const fullSheet = {
+      id: 'sheet-1',
+      rollNumber: 'PH26-001',
+      centreCode: 'C1',
+      shiftCode: 'SHIFT_1',
+      ingestionStatus: 'INGESTED',
+      dlqRouted: false,
+      failureReason: null,
+      retryCount: 0,
+      ingestedAt: '2026-12-06T10:00:00.000Z',
+      candidateName: 'Secret Candidate',
+      candidateDob: '1999-01-01',
+      omrResponses: ['A', 'B'],
+    };
+    const app = buildEvaluationApp({
+      logger,
+      clock: new InjectableClock('system'),
+      testControls: { enableTestControls: false },
+      jwtSecret,
+      internalServiceToken: internalToken,
+      readinessChecks: [{ name: 'db', check: async () => true }],
+      ingestionService: {
+        getSheetByRoll: async () => fullSheet,
+      } as never,
+      scoringService: {
+        exportNormalisationRunForPublication: async (runId: string) => ({
+          run: { id: runId, scope: 'GLOBAL' },
+          items: [],
+        }),
+      } as never,
+    });
+
+    const unauthExport = await request(app).get('/internal/evaluation/normalisation-runs/run-1/export');
+    expect(unauthExport.status).toBe(401);
+
+    const okExport = await request(app)
+      .get('/internal/evaluation/normalisation-runs/run-1/export')
+      .set('x-internal-service-token', internalToken);
+    expect(okExport.status).toBe(200);
+    expect(okExport.body.run.id).toBe('run-1');
+
+    const anonSheet = await request(app).get('/api/v1/evaluation/sheets/by-roll/PH26-001');
+    expect(anonSheet.status).toBe(200);
+    expect(anonSheet.body.ingestionStatus).toBe('INGESTED');
+    expect(anonSheet.body.omrResponses).toBeUndefined();
+    expect(anonSheet.body.candidateName).toBeUndefined();
+    expect(anonSheet.body.candidateDob).toBeUndefined();
+
+    const evalToken = signAuthToken(
+      { sub: 'e1', email: 'eval@t.test', role: 'EVALUATOR', fullName: 'Eval' },
+      jwtSecret,
+    );
+    const staffSheet = await request(app)
+      .get('/api/v1/evaluation/sheets/by-roll/PH26-001')
+      .set('authorization', `Bearer ${evalToken}`);
+    expect(staffSheet.status).toBe(200);
+    expect(staffSheet.body.omrResponses).toEqual(['A', 'B']);
+  });
 });

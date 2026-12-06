@@ -6,6 +6,7 @@ import {
   type Logger,
   type ReadinessCheck,
   requireAuthRoles,
+  requireInternalServiceAuth,
   requireTestControlAuth,
   resolveRequestAuth,
   type TestControlConfig,
@@ -22,6 +23,7 @@ export interface EvaluationAppDeps {
   clock: InjectableClock;
   testControls: TestControlConfig;
   jwtSecret?: string;
+  internalServiceToken?: string;
   ingestionService?: SheetIngestionService;
   scoringService?: ScoringAndNormalisationService;
   objectionService?: ObjectionService;
@@ -238,7 +240,29 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
       '/api/v1/evaluation/sheets/by-roll/:rollNumber',
       asyncRoute(async (req, res) => {
         const sheet = await svc.getSheetByRoll(req.params.rollNumber!);
-        res.json(sheet);
+        const auth = resolveRequestAuth(req, jwtSecret, deps.testControls);
+        const isStaffOrTest =
+          auth.authenticated &&
+          (auth.via === 'test-control' ||
+            (auth.via === 'jwt' &&
+              (auth.claims.role === 'CONTROLLER' ||
+                auth.claims.role === 'EVALUATOR' ||
+                auth.claims.role === 'SCANNING_OPERATOR')));
+        if (isStaffOrTest) {
+          res.json(sheet);
+          return;
+        }
+        res.json({
+          id: sheet.id,
+          rollNumber: sheet.rollNumber,
+          centreCode: sheet.centreCode,
+          shiftCode: sheet.shiftCode,
+          ingestionStatus: sheet.ingestionStatus,
+          dlqRouted: sheet.dlqRouted,
+          failureReason: sheet.failureReason,
+          retryCount: sheet.retryCount,
+          ingestedAt: sheet.ingestedAt,
+        });
       }),
     );
 
@@ -415,9 +439,15 @@ export function buildEvaluationApp(deps: EvaluationAppDeps) {
       }),
     );
 
+    const internalServiceAuth = requireInternalServiceAuth({
+      internalServiceToken: deps.internalServiceToken,
+      testControls: deps.testControls,
+      jwtSecret,
+    });
+
     app.get(
       '/internal/evaluation/normalisation-runs/:runId/export',
-      internalAuth,
+      internalServiceAuth,
       asyncRoute(async (req, res) => {
         const exported = await scoring.exportNormalisationRunForPublication(req.params.runId!);
         res.json(exported);

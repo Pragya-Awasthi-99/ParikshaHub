@@ -6,10 +6,8 @@ import {
   CreditCard,
   FileText,
   HelpCircle,
-  LayoutDashboard,
   QrCode,
   ShieldCheck,
-  UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { defaultHomeForRole } from '../lib/roles';
@@ -51,25 +49,6 @@ export function LandingPage() {
           <p className="ph-subtitle">
             Unified examination portal for candidate registration, admit card download, QR verification, and published results
           </p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {user ? (
-            <Link to={defaultHomeForRole(user.role)} className="ph-btn ph-btn-primary">
-              <LayoutDashboard size={16} /> Open My Dashboard
-            </Link>
-          ) : (
-            <>
-              <Link to="/candidate" className="ph-btn ph-btn-primary">
-                <UserPlus size={16} /> Candidate Registration
-              </Link>
-              <Link to="/login" className="ph-btn">
-                Sign In
-              </Link>
-            </>
-          )}
-          <Link to="/verify" className="ph-btn">
-            <QrCode size={16} /> Verify Admit Card
-          </Link>
         </div>
       </div>
 
@@ -127,7 +106,7 @@ export function LandingPage() {
                   Submit personal profile, photograph, three district preferences, and ₹500 fee (or SC/ST/PwD waiver)
                 </div>
               </div>
-              <Link to="/candidate" className="ph-btn ph-btn-sm ph-btn-primary">
+              <Link to={user ? '/candidate?section=application' : '/register'} className="ph-btn ph-btn-sm ph-btn-primary">
                 Apply <ArrowRight size={14} />
               </Link>
             </div>

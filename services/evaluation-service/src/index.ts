@@ -11,6 +11,8 @@ import {
   putS3Object,
   RabbitClient,
   registerGracefulShutdown,
+  resolveInternalServiceToken,
+  warnIfInsecureProductionConfig,
 } from '@parikshahub/shared';
 import { buildEvaluationApp } from './app';
 import { loadConfig } from './config';
@@ -22,6 +24,7 @@ import { ScoringAndNormalisationService } from './scoring-service';
 async function main() {
   const config = loadConfig();
   const logger = createLogger('evaluation-service', config.LOG_LEVEL);
+  warnIfInsecureProductionConfig(config, logger);
   const redis = createRedisClient(config.REDIS_URL);
   const rabbit = new RabbitClient(config.RABBITMQ_URL, logger);
   const s3 = createS3Client({
@@ -54,6 +57,12 @@ async function main() {
   const scoringService = new ScoringAndNormalisationService(prisma, clock, logger);
   const objectionService = new ObjectionService(prisma, clock, logger);
 
+  const internalServiceToken = resolveInternalServiceToken({
+    internalServiceToken: config.INTERNAL_SERVICE_TOKEN,
+    testControlToken: config.TEST_CONTROL_TOKEN,
+    jwtSecret: config.AUTH_JWT_SECRET,
+  });
+
   const app = buildEvaluationApp({
     logger,
     clock,
@@ -61,6 +70,7 @@ async function main() {
     scoringService,
     objectionService,
     jwtSecret: config.AUTH_JWT_SECRET,
+    internalServiceToken,
     testControls: {
       enableTestControls: config.ENABLE_TEST_CONTROLS,
       testControlToken: config.TEST_CONTROL_TOKEN,

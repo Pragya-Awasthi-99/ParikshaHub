@@ -41,6 +41,23 @@ export interface SubmitApplicationInput {
   districtPref3: string;
 }
 
+export interface UpdateCandidateProfileInput {
+  fullName?: string;
+  phone?: string;
+  dob?: string;
+  category?: 'GENERAL' | 'OBC' | 'EWS' | 'SC' | 'ST' | 'PWD';
+  isPwd?: boolean;
+  requiresGroundFloor?: boolean;
+  requiresScribe?: boolean;
+}
+
+export interface ApplicationDraftData {
+  step: number;
+  districtPref1?: string;
+  districtPref2?: string;
+  districtPref3?: string;
+}
+
 export interface CallbackInput {
   deliveryId: string;
   merchantTxnRef: string;
@@ -289,6 +306,88 @@ export class ApplicationPaymentService {
     return sanitizeCandidate(candidate);
   }
 
+  async updateCandidateProfile(candidateId: string, input: UpdateCandidateProfileInput) {
+    const existing = await this.prisma.candidate.findUnique({
+      where: { id: candidateId },
+      include: { application: true },
+    });
+    if (!existing) {
+      throw new DomainError(404, 'Candidate not found');
+    }
+    if (existing.application) {
+      throw new DomainError(
+        409,
+        'Profile category and eligibility details cannot be modified after application submission',
+      );
+    }
+
+    const nextCategory = input.category ?? existing.category;
+    const nextIsPwd =
+      input.isPwd !== undefined
+        ? Boolean(input.isPwd || nextCategory === 'PWD')
+        : Boolean(existing.isPwd || nextCategory === 'PWD');
+    const nextGroundFloor = input.requiresGroundFloor ?? existing.requiresGroundFloor;
+    const nextRequiresScribe =
+      input.requiresScribe !== undefined ? input.requiresScribe : existing.requiresScribe;
+    const effectiveRequiresScribe = nextIsPwd ? nextRequiresScribe : false;
+
+    if (input.requiresScribe && !nextIsPwd) {
+      throw new DomainError(
+        400,
+        'Scribe accommodation requires Person with Benchmark Disability (PwD) eligibility',
+      );
+    }
+
+    const updated = await this.prisma.candidate.update({
+      where: { id: candidateId },
+      data: {
+        ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone.trim() } : {}),
+        ...(input.dob !== undefined ? { dob: new Date(input.dob) } : {}),
+        category: nextCategory,
+        isPwd: nextIsPwd,
+        requiresGroundFloor: nextGroundFloor,
+        requiresScribe: effectiveRequiresScribe,
+      },
+    });
+    return sanitizeCandidate(updated);
+  }
+
+  private draftKey(candidateId: string): string {
+    return `candidate_draft:${candidateId}`;
+  }
+
+  async getApplicationDraft(candidateId: string): Promise<ApplicationDraftData | null> {
+    const row = await this.prisma.serviceMetadata.findUnique({
+      where: { key: this.draftKey(candidateId) },
+    });
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value) as ApplicationDraftData;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveApplicationDraft(
+    candidateId: string,
+    draft: ApplicationDraftData,
+  ): Promise<ApplicationDraftData> {
+    const normalized: ApplicationDraftData = {
+      step: Math.max(1, Math.min(6, Math.trunc(draft.step))),
+      ...(draft.districtPref1 ? { districtPref1: draft.districtPref1 } : {}),
+      ...(draft.districtPref2 ? { districtPref2: draft.districtPref2 } : {}),
+      ...(draft.districtPref3 ? { districtPref3: draft.districtPref3 } : {}),
+    };
+    const key = this.draftKey(candidateId);
+    await this.prisma.serviceMetadata.upsert({
+      where: { key },
+      update: { value: JSON.stringify(normalized) },
+      create: { key, value: JSON.stringify(normalized) },
+    });
+    return normalized;
+  }
+
   async submitApplication(input: SubmitApplicationInput, correlationId: string) {
     const prefs = [input.districtPref1, input.districtPref2, input.districtPref3];
     if (new Set(prefs).size !== 3) {
@@ -346,6 +445,10 @@ export class ApplicationPaymentService {
           }),
         });
       }
+
+      await tx.serviceMetadata.deleteMany({
+        where: { key: this.draftKey(candidate.id) },
+      });
 
       return appRecord;
     });

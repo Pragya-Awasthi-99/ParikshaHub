@@ -7,7 +7,7 @@ import {
   type Logger,
   type ReadinessCheck,
   requireAuthRoles,
-  requireTestControlAuth,
+  requireInternalServiceAuth,
   resolveRequestAuth,
   SESSION_COOKIE_NAME,
   type TestControlConfig,
@@ -23,6 +23,7 @@ export interface ApplicationAppDeps {
   clock: InjectableClock;
   testControls: TestControlConfig;
   jwtSecret?: string;
+  internalServiceToken?: string;
   paymentService?: ApplicationPaymentService;
   authService?: AuthService;
 }
@@ -53,6 +54,23 @@ const registerCandidateSchema = z.object({
   isPwd: z.boolean().optional(),
   requiresGroundFloor: z.boolean().optional(),
   requiresScribe: z.boolean().optional(),
+});
+
+const updateCandidateProfileSchema = z.object({
+  phone: z.string().min(8).max(20).optional(),
+  fullName: z.string().min(2).max(120).optional(),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  category: z.enum(['GENERAL', 'OBC', 'EWS', 'SC', 'ST', 'PWD']).optional(),
+  isPwd: z.boolean().optional(),
+  requiresGroundFloor: z.boolean().optional(),
+  requiresScribe: z.boolean().optional(),
+});
+
+const applicationDraftSchema = z.object({
+  step: z.number().int().min(1).max(6),
+  districtPref1: z.string().min(1).max(32).optional(),
+  districtPref2: z.string().min(1).max(32).optional(),
+  districtPref3: z.string().min(1).max(32).optional(),
 });
 
 const submitApplicationSchema = z.object({
@@ -130,9 +148,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
           return;
         }
         const out = await authSvc.registerCandidate(parsed.data);
+        const isHttps = req.secure || req.header('x-forwarded-proto') === 'https';
         res.cookie(SESSION_COOKIE_NAME, out.token, {
           httpOnly: true,
           sameSite: 'lax',
+          secure: isHttps,
           path: '/',
           maxAge: 24 * 60 * 60 * 1000,
         });
@@ -149,9 +169,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
           return;
         }
         const out = await authSvc.login(parsed.data.email, parsed.data.password);
+        const isHttps = req.secure || req.header('x-forwarded-proto') === 'https';
         res.cookie(SESSION_COOKIE_NAME, out.token, {
           httpOnly: true,
           sameSite: 'lax',
+          secure: isHttps,
           path: '/',
           maxAge: 24 * 60 * 60 * 1000,
         });
@@ -159,8 +181,9 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
       }),
     );
 
-    app.post('/api/v1/auth/logout', (_req, res) => {
-      res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    app.post('/api/v1/auth/logout', (req, res) => {
+      const isHttps = req.secure || req.header('x-forwarded-proto') === 'https';
+      res.clearCookie(SESSION_COOKIE_NAME, { path: '/', secure: isHttps, sameSite: 'lax' });
       res.status(200).json({ loggedOut: true });
     });
 
@@ -218,8 +241,71 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
     app.get(
       '/api/v1/candidates/:id',
       asyncRoute(async (req, res) => {
+        if (
+          !assertJwtCandidateAccess(req, res, req.params.id!, jwtSecret, deps.testControls, {
+            allowController: true,
+            resourceLabel: 'candidate profile',
+          })
+        ) {
+          return;
+        }
         const candidate = await svc.getCandidate(req.params.id!);
         res.json(candidate);
+      }),
+    );
+
+    app.patch(
+      '/api/v1/candidates/:id',
+      asyncRoute(async (req, res) => {
+        if (
+          !assertJwtCandidateAccess(req, res, req.params.id!, jwtSecret, deps.testControls, {
+            resourceLabel: 'candidate profile',
+          })
+        ) {
+          return;
+        }
+        const parsed = updateCandidateProfileSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const updated = await svc.updateCandidateProfile(req.params.id!, parsed.data);
+        res.json(updated);
+      }),
+    );
+
+    app.get(
+      '/api/v1/candidates/:id/draft',
+      asyncRoute(async (req, res) => {
+        if (
+          !assertJwtCandidateAccess(req, res, req.params.id!, jwtSecret, deps.testControls, {
+            resourceLabel: 'application draft',
+          })
+        ) {
+          return;
+        }
+        const draft = await svc.getApplicationDraft(req.params.id!);
+        res.json({ draft });
+      }),
+    );
+
+    app.put(
+      '/api/v1/candidates/:id/draft',
+      asyncRoute(async (req, res) => {
+        if (
+          !assertJwtCandidateAccess(req, res, req.params.id!, jwtSecret, deps.testControls, {
+            resourceLabel: 'application draft',
+          })
+        ) {
+          return;
+        }
+        const parsed = applicationDraftSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.message });
+          return;
+        }
+        const draft = await svc.saveApplicationDraft(req.params.id!, parsed.data);
+        res.json({ draft });
       }),
     );
 
@@ -407,7 +493,11 @@ export function buildApplicationApp(deps: ApplicationAppDeps) {
 
     app.post(
       '/internal/applications/contacts',
-      requireTestControlAuth(deps.testControls),
+      requireInternalServiceAuth({
+        internalServiceToken: deps.internalServiceToken,
+        testControls: deps.testControls,
+        jwtSecret,
+      }),
       asyncRoute(async (req, res) => {
         const schema = z.object({
           candidateIds: z.array(z.string().uuid()).max(2000),

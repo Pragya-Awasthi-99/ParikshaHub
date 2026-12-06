@@ -69,7 +69,7 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       const c2 = `UC2-${tag}`;
 
       // 1. SPA routes + built JS bundle security hygiene
-      for (const route of ['/', '/login', '/candidate', '/verify', '/controller', '/scanning-hub', '/evaluation', '/ops']) {
+      for (const route of ['/', '/login', '/register', '/candidate', '/verify', '/controller', '/scanning-hub', '/evaluation', '/ops']) {
         const htmlRes = await fetch(`${WEB_BASE}${route}`);
         expect(htmlRes.status).toBe(200);
         const html = await htmlRes.text();
@@ -253,7 +253,48 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(candToLedger.status).toBe(403);
       expect(ctrlLedger.status).toBe(200);
 
-      // 5. Upload photos + submit applications
+      // 5. Separated registration -> authenticated profile & draft persistence -> application submission
+      const patchRes = await webJson<{ category: string; isPwd: boolean }>(
+        `/api/v1/candidates/${candAId}`,
+        {
+          method: 'PATCH',
+          cookie: candACookie,
+          body: JSON.stringify({ category: 'EWS', requiresGroundFloor: false }),
+        },
+      );
+      expect(patchRes.status).toBe(200);
+      expect(patchRes.body.category).toBe('EWS');
+
+      const putDraft = await webJson<{ draft: { step: number; districtPref1: string } }>(
+        `/api/v1/candidates/${candAId}/draft`,
+        {
+          method: 'PUT',
+          cookie: candACookie,
+          body: JSON.stringify({ step: 5, districtPref1: d1, districtPref2: d2, districtPref3: d3 }),
+        },
+      );
+      expect(putDraft.status).toBe(200);
+      expect(putDraft.body.draft.step).toBe(5);
+
+      const getDraft = await webJson<{ draft: { step: number } | null }>(
+        `/api/v1/candidates/${candAId}/draft`,
+        { cookie: candACookie },
+      );
+      expect(getDraft.status).toBe(200);
+      expect(getDraft.body.draft?.step).toBe(5);
+
+      // Cross-candidate draft isolation
+      const crossDraft = await webJson(`/api/v1/candidates/${candAId}/draft`, { cookie: candBCookie });
+      expect(crossDraft.status).toBe(403);
+
+      // Restore GENERAL for fee testing before submitting
+      await webJson(`/api/v1/candidates/${candAId}`, {
+        method: 'PATCH',
+        cookie: candACookie,
+        body: JSON.stringify({ category: 'GENERAL' }),
+      });
+
+      // Upload photos + submit applications
       for (const [cid, cookie] of [
         [candAId, candACookie],
         [candBId, candBCookie],
@@ -275,6 +316,20 @@ describe('Integrated Web Portal E2E Journey (live Nginx + Cookie Auth + All Stag
       expect(appA.status).toBe(201);
       expect(appA.body.feeAmountInr).toBe(500);
       expect(appA.body.status).toBe('PAYMENT_PENDING');
+
+      // After application submission: draft is cleaned up & profile category is locked (409)
+      const clearedDraft = await webJson<{ draft: unknown }>(`/api/v1/candidates/${candAId}/draft`, {
+        cookie: candACookie,
+      });
+      expect(clearedDraft.status).toBe(200);
+      expect(clearedDraft.body.draft).toBeNull();
+
+      const lockedPatch = await webJson(`/api/v1/candidates/${candAId}`, {
+        method: 'PATCH',
+        cookie: candACookie,
+        body: JSON.stringify({ category: 'SC' }),
+      });
+      expect(lockedPatch.status).toBe(409);
 
       const appB = await webJson<{ id: string; feeAmountInr: number; status: string }>('/api/v1/applications', {
         method: 'POST',

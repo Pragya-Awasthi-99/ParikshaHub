@@ -10,24 +10,26 @@ import {
   CreditCard,
   FileCheck2,
   FileDiff,
+  FileText,
   FlaskConical,
   GitBranch,
   Home,
   KeyRound,
+  LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquareWarning,
   PanelLeft,
   Receipt,
   ScanLine,
   Send,
   Shield,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth, type PortalRole } from '../auth/AuthContext';
 import { defaultHomeForRole, roleDisplayName } from '../lib/roles';
 import { PublicLayout } from './PublicLayout';
-import { LoadingState, StatusBadge } from './UiPrimitives';
+import { LoadingState } from './UiPrimitives';
 
 interface NavEntry {
   to: string;
@@ -49,11 +51,13 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
       {
         heading: 'Candidate Workspace',
         items: [
-          { to: '/candidate', label: 'Overview', icon: <UserCheck size={18} />, matchExact: true },
+          { to: '/candidate', label: 'Overview', icon: <LayoutDashboard size={18} />, matchExact: true },
+          { to: '/candidate?section=application', label: 'My Application', icon: <FileText size={18} /> },
           { to: '/candidate?section=payment', label: 'Payment & Fee', icon: <Receipt size={18} /> },
           { to: '/candidate?section=admit-card', label: 'Seat & Admit Card', icon: <CreditCard size={18} /> },
           { to: '/candidate?section=results', label: 'Results & Marks', icon: <Award size={18} /> },
-          { to: '/candidate?section=objections', label: 'Objections & Alerts', icon: <Bell size={18} /> },
+          { to: '/candidate?section=objections', label: 'Objections', icon: <MessageSquareWarning size={18} /> },
+          { to: '/candidate?section=notifications', label: 'Notifications', icon: <Bell size={18} /> },
         ],
       },
     ];
@@ -64,12 +68,12 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
       {
         heading: 'Controller Workspace',
         items: [
-          { to: '/controller', label: 'Overview', icon: <ClipboardCheck size={18} />, matchExact: true },
+          { to: '/controller', label: 'Overview', icon: <LayoutDashboard size={18} />, matchExact: true },
           { to: '/controller?tab=centres', label: 'Centres & Shifts', icon: <Building2 size={18} /> },
           { to: '/controller?tab=allocation', label: 'Seat Allocation', icon: <GitBranch size={18} /> },
           { to: '/controller?tab=admit-cards', label: 'Admit Cards', icon: <FileCheck2 size={18} /> },
           { to: '/controller?tab=payments', label: 'Payment Ledger', icon: <Receipt size={18} /> },
-          { to: '/controller?tab=notifications', label: 'Notifications & SLA', icon: <Bell size={18} /> },
+          { to: '/controller?tab=notifications', label: 'Notifications', icon: <Bell size={18} /> },
         ],
       },
       {
@@ -86,10 +90,11 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
       {
         heading: 'Scanning Operations',
         items: [
-          { to: '/scanning-hub', label: 'Active Ingestion', icon: <ScanLine size={18} />, matchExact: true },
+          { to: '/scanning-hub', label: 'Overview', icon: <LayoutDashboard size={18} />, matchExact: true },
+          { to: '/scanning-hub?tab=ingestion', label: 'Sheet Ingestion', icon: <ScanLine size={18} /> },
           { to: '/scanning-hub?tab=batches', label: 'Batch Sessions', icon: <ClipboardCheck size={18} /> },
           { to: '/scanning-hub?tab=sheets', label: 'Answer Sheets', icon: <FileCheck2 size={18} /> },
-          { to: '/scanning-hub?tab=simulator', label: 'Upload Simulator', icon: <FlaskConical size={18} /> },
+          { to: '/scanning-hub?tab=simulator', label: 'Testing Simulator', icon: <FlaskConical size={18} /> },
         ],
       },
     ];
@@ -100,7 +105,8 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
     {
       heading: 'Evaluation Workspace',
       items: [
-        { to: '/evaluation', label: 'Answer Keys (150-Q)', icon: <KeyRound size={18} />, matchExact: true },
+        { to: '/evaluation', label: 'Overview', icon: <LayoutDashboard size={18} />, matchExact: true },
+        { to: '/evaluation?tab=keys', label: 'Answer Keys', icon: <KeyRound size={18} /> },
         { to: '/evaluation?tab=scoring', label: 'Scoring & Normalisation', icon: <Award size={18} /> },
         { to: '/evaluation?tab=comparison', label: 'Marks Comparison', icon: <FileDiff size={18} /> },
         { to: '/evaluation?tab=objections', label: 'Objections & Alerts', icon: <AlertTriangle size={18} /> },
@@ -112,9 +118,11 @@ function getRoleNavigationGroups(role: PortalRole): Array<{ heading: string; ite
 
 export function DashboardLayout({
   title,
+  headerActions,
   children,
 }: {
   title?: string;
+  headerActions?: ReactNode;
   children: ReactNode;
 }) {
   const { user, loading, logout } = useAuth();
@@ -346,10 +354,6 @@ export function DashboardLayout({
       </aside>
 
       <div className="ph-workspace">
-        <div className="ph-notice-strip">
-          <strong>ParikshaHub</strong> — Saptagiri State Recruitment Board (Authorised Session)
-        </div>
-
         <header className="ph-topbar-sticky">
           <div className="ph-topbar-left">
             <button
@@ -360,22 +364,11 @@ export function DashboardLayout({
             >
               <Menu size={18} />
             </button>
-            <div
-              style={{
-                fontWeight: 700,
-                color: 'var(--color-navy)',
-                fontSize: '0.95rem',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {title ?? 'ParikshaHub Workspace'}
-            </div>
+            <h1 className="ph-topbar-title">{title ?? 'Overview'}</h1>
           </div>
 
           <div className="ph-topbar-right">
-            <StatusBadge tone="info">{roleDisplayName(user.role)}</StatusBadge>
+            {headerActions}
             <button
               type="button"
               className="ph-btn ph-btn-sm"
